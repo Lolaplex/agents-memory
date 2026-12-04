@@ -32,7 +32,14 @@ from .store import (
 # host files before main() knows it is actually serving. Layout is ensured
 # lazily by the write paths and once in main().
 
-mcp = FastMCP("agents-memory", instructions=rules_mod.render_instructions())
+try:
+    _IMPORT_INSTRUCTIONS = rules_mod.render_instructions()
+except Exception:
+    # An unreadable workspace must never crash module import; main()
+    # re-renders via rules_mod.refresh_instructions(mcp) once serving.
+    _IMPORT_INSTRUCTIONS = ""
+
+mcp = FastMCP("agents-memory", instructions=_IMPORT_INSTRUCTIONS)
 
 
 def _with_upgrade_notice(text: str) -> str:
@@ -297,6 +304,10 @@ def register_project(
     status: str = "active",
 ) -> str:
     """Add or update a project in PROJECTS.md, write `<repo>/.agents/memory/` (link + folders), inject AGENTS.md+CLAUDE.md, sync."""
+    from .store import host_sync_allowed, host_sync_refusal
+
+    if not host_sync_allowed():
+        return host_sync_refusal()
     try:
         p = store_register(slug, path, role=role, stack=stack, status=status)
         written, warnings = sync_injection(include_repos=True)
@@ -313,6 +324,10 @@ def register_project(
 @mcp.tool()
 def ignore_project(slug: str) -> str:
     """Stop listing this folder as unknown in inventory (scan.json ignore_slugs)."""
+    from .store import host_sync_allowed, host_sync_refusal
+
+    if not host_sync_allowed():
+        return host_sync_refusal()
     try:
         ignore_slug(slug)
         return f"Ignored slug '{slug}'"
@@ -323,6 +338,10 @@ def ignore_project(slug: str) -> str:
 @mcp.tool()
 def sync_local_agents_md(project_folder_path: str = "", project_slug: str = "") -> str:
     """Sync always-on memory into your Agent hosts. Optional: also inject one repo by path or slug."""
+    from .store import host_sync_allowed, host_sync_refusal
+
+    if not host_sync_allowed():
+        return host_sync_refusal()
     try:
         written, warnings = sync_injection(include_repos=True)
         extra = []

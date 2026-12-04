@@ -81,11 +81,44 @@ class _StandaloneWorkspace:
         return cls(ws_dir, host_dir)
 
 
+def _explicit_memory_path() -> bool:
+    return bool(
+        (os.environ.get("AGENTS_MEMORY_DIR") or "").strip()
+        or (os.environ.get("AGENTS_MEMORY_PATH") or "").strip()
+    )
+
+
 def _current_workspace(workspace: "Workspace | None" = None):
     if workspace is not None:
         return workspace
     if Workspace is not None:
-        return Workspace.from_env()
+        if (os.environ.get("AGENTS_WORKSPACE") or "").strip():
+            # Explicit workspace id: fail closed on unknown ids.
+            return Workspace.from_env()
+        if _explicit_memory_path():
+            # Explicit memory path override: honor it without ever calling
+            # select_workspace(), which raises on multi-workspace hosts.
+            return _StandaloneWorkspace.from_env()
+        try:
+            from agents_workspace import Host
+
+            host = Host.from_env()
+            if Workspace._is_legacy_root(host.dir):
+                # Pre-migration host: legacy domains live at the host level.
+                return Workspace.from_env()
+            ws = host.resolve_entry_workspace()
+            from dataclasses import replace as _dc_replace
+
+            workdir = Workspace._workdir_from_env(os.environ, ws.dir)
+            return _dc_replace(
+                ws,
+                workdir=workdir,
+                source_env=dict(os.environ),
+                apply_overrides=True,
+            )
+        except ValueError:
+            # Never crash module import on a broken host layout.
+            return _StandaloneWorkspace.from_env()
     return _StandaloneWorkspace.from_env()
 
 
@@ -2476,6 +2509,28 @@ def clear_memory_cache() -> None:
 def _agent_turn() -> bool:
     """True inside a workspace-scoped agent turn or its MCP child process."""
     return bool(os.environ.get("AGENTS_WORKSPACE", "").strip())
+
+
+def host_sync_allowed() -> bool:
+    """False inside a workspace-scoped agent turn unless explicitly opted in.
+
+    Host-global mutations (``host_paths.json``, ``~/.agents/AGENTS.md``,
+    IDE configs) must not be written from inside a Klanker/agent turn —
+    the turn workspace is not the host owner. Same turn detection as
+    ``_auto_sync()``; ``AGENTS_MEMORY_ALLOW_HOST_SYNC=1`` overrides.
+    """
+    if os.environ.get("AGENTS_MEMORY_ALLOW_HOST_SYNC", "").strip() == "1":
+        return True
+    return not _agent_turn()
+
+
+def host_sync_refusal() -> str:
+    return (
+        "Refused: running inside an agent turn (AGENTS_WORKSPACE is set). "
+        "Host-global mutations (host_paths.json, ~/.agents/AGENTS.md, IDE "
+        "configs) are blocked in turn context. Run outside a turn or set "
+        "AGENTS_MEMORY_ALLOW_HOST_SYNC=1 to override."
+    )
 
 
 def _auto_sync(auto_sync: Optional[bool]) -> bool:

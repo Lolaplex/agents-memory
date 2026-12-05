@@ -4,7 +4,11 @@ from __future__ import annotations
 import functools
 import json
 import sys
-from mcp.server.fastmcp import FastMCP
+try:
+    # Zero-dep stdlib shim (wave-24): preferred when agents-workspace>=0.3 is present.
+    from agents_workspace.mcpserve import MCPServer as FastMCP
+except ImportError:  # pragma: no cover - legacy fallback
+    from mcp.server.fastmcp import FastMCP
 
 from . import rules as rules_mod
 from .receipt import MemoryReceipt, render_mcp_receipt

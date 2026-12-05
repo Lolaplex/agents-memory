@@ -322,7 +322,41 @@ class DeliveryTests(RulesStoreCase):
         rules.DELIVERY.reset()
         self.assertNotIn("<memory_rules", mcp_server.list_projects())
 
+    def test_shim_wire_end_to_end(self) -> None:
+        """Shim-path wire test: same behavioral contract driven through
+        mcp.handle() — only runs when the stdlib shim is active."""
+        low = mcp_server.mcp._mcp_server
+        if hasattr(low, "create_initialization_options"):
+            self.skipTest("SDK path active — covered by test_mcp_session_end_to_end")
+        self.write_global("Rule one.")
+        self.write_overlay("demo", "Demo rule.")
+        rules.refresh_instructions(mcp_server.mcp)
+        global_block = rules.render_rules()
+        demo_block = rules.render_rules("demo", include_global=False)
+
+        def call(name, args):
+            res = mcp_server.mcp.handle({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": name, "arguments": args},
+            })
+            return res["result"]["content"][0]["text"]
+
+        init = mcp_server.mcp.handle({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})
+        instructions = init["result"].get("instructions", "")
+        self.assertIn("- Rule one.", instructions)
+        self.assertIn(rules.SESSION_HINT, instructions)
+        first = call("list_projects", {})
+        self.assertTrue(first.startswith(global_block + "\n\n"))
+        self.assertNotIn("<memory_rules", call("list_projects", {}))
+        demo = call("get_project_memories", {"project": "demo"})
+        self.assertTrue(demo.startswith(demo_block + "\n\n"))
+        self.assertNotIn("- Rule one.", demo)
+        self.assertNotIn("<memory_rules", call("get_project_memories", {"project": "demo"}))
+
     def test_mcp_session_end_to_end(self) -> None:
+        low = mcp_server.mcp._mcp_server
+        if not hasattr(low, "create_initialization_options"):
+            self.skipTest("stdlib shim active — SDK low-level wire test not applicable; see test_shim_wire_end_to_end")
         self.write_global("Rule one.")
         self.write_overlay("demo", "Demo rule.")
         rules.refresh_instructions(mcp_server.mcp)

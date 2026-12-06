@@ -525,8 +525,47 @@ def _expected_persisted_text(content: str) -> str:
     return content if content.endswith("\n") else content + "\n"
 
 
+def _is_rejected_note_path(path: Path) -> bool:
+    """True for memory files below ``notes/rejected`` or a root ``rejected`` tree."""
+    parts = [part.lower() for part in path.parts]
+    if any(
+        parts[index] == "notes" and parts[index + 1] == "rejected"
+        for index in range(len(parts) - 1)
+    ):
+        return True
+    roots = [_attr("USER_MEMORY")]
+    try:
+        roots.extend(p.memory_dir for p in parse_projects())
+    except Exception:
+        pass
+    try:
+        target = path.resolve()
+    except OSError:
+        target = path.absolute()
+    for root in roots:
+        try:
+            rel = target.relative_to(root.resolve())
+        except (OSError, ValueError):
+            continue
+        if rel.parts and rel.parts[0].lower() == "rejected":
+            return True
+    return False
+
+
+def _refuse_frozen_rejected_write(path: Path, operation: str = "modify") -> None:
+    """Rejected notes are frozen once created; later mutation is refused loudly."""
+    if not path.is_file() or not _is_rejected_note_path(path):
+        return
+    fid = file_id(path)
+    raise ValueError(
+        f"Cannot {operation} existing '{fid}' under frozen 'notes/rejected/'. "
+        "Rejected notes are immutable; create a new rejected note instead."
+    )
+
+
 def _persist_memory_file(path: Path, content: str) -> MemoryReceipt:
     """Write ``content``, read it back, and return a receipt only on a match."""
+    _refuse_frozen_rejected_write(path)
     expected = _expected_persisted_text(content)
     _write(path, content)
     receipt = verify_memory_write(path, expected, file_id=file_id(path))
@@ -2395,6 +2434,7 @@ def write_memory_file(
     content = red.text
     path = resolve_memory_path(file_id_or_path)
     _refuse_rules_write(path)
+    _refuse_frozen_rejected_write(path, "overwrite")
     previous = _read(path) if path.is_file() else ""
     receipt = _persist_memory_file(path, content)
     receipt.secrets_redacted = red.count
@@ -2965,6 +3005,8 @@ def add_memory(
     path = memory_file_for(kind=kind, name=name, project=project, collection=collection)
     _refuse_rules_write(path)
     existed = path.exists()
+    if existed:
+        _refuse_frozen_rejected_write(path, "append to")
     k = (kind or "").strip().lower()
     if k in REVISE_IN_PLACE_KINDS and existed:
         fid = file_id(path)
@@ -3098,6 +3140,7 @@ def delete_memory_file(file_id_or_path: str, auto_sync: Optional[bool] = None) -
     _refuse_rules_write(path)
     if not path.is_file():
         raise FileNotFoundError(f"Memory file not found: {file_id_or_path}")
+    _refuse_frozen_rejected_write(path, "delete")
     doc_id = file_id(path)
 
     # Track relative path for synchronization tombstones

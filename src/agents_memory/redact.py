@@ -21,10 +21,10 @@ on the whole write in chunks of ``MAX_EXTRA_CHUNK`` characters. The next chunk
 overlaps by ``MAX_EXTRA_MATCH`` characters so a match start near the edge is
 inside a window. That overlap is not a cap on match length. A match that
 reaches the end of its window is matched again at that start on the full
-text, and the whole span is replaced once. If that re-match times out, the
-span still runs at least through the end of the window. If the third-party
-``regex`` module is installed, each chunk and that re-match also get a short
-match timeout. ``sync`` does not create the file.
+text, and the whole span is replaced once. If a chunk scan or that re-match
+times out, redaction fails closed through the end of the text. If the
+third-party ``regex`` module is installed, each chunk and that re-match also
+get a short match timeout. ``sync`` does not create the file.
 
 ``MemoryReceipt.secrets_redacted`` is the count for that write. It is not part
 of the receipt JSON schema. MCP and CLI append a notice only when the count
@@ -229,13 +229,14 @@ _BEARER_RE = re.compile(
 
 # Vendor shapes. Case-sensitive on purpose: the published prefix is the signal,
 # so `sk-implementation` and `ghp_ prefix` stay.
+_SK_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9])sk-(?:ant-api\d{2}-|ant-|proj-|or-v\d+-|live-)?"
+    r"(?:(?=[A-Za-z0-9_]{20,}(?![A-Za-z0-9_-]))[A-Za-z0-9_]+"
+    r"|(?=[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-]))[A-Za-z_-]*[0-9][A-Za-z0-9_-]*)"
+    r"(?![A-Za-z0-9_-])"
+)
 _TOKEN_RES = (
-    re.compile(
-        r"(?<![A-Za-z0-9])sk-(?:ant-api\d{2}-|ant-|proj-)?"
-        r"(?:(?=[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-]))[A-Za-z0-9_-]+"
-        r"|(?=[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-]))[A-Za-z0-9_-]*[0-9][A-Za-z0-9_-]*)"
-        r"(?![A-Za-z0-9_-])"
-    ),
+    _SK_TOKEN_RE,
     re.compile(r"(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{22,}"),
     # Fixed prefix. No digit gate: a letters-only ghp_/gho_/ghu_/ghs_/ghr_
     # token is still a credential. The body must be at least 16 characters,
@@ -815,16 +816,15 @@ def _true_end(pattern: _ExtraPattern, text: str, abs_start: int, window_end: int
 
     The window match ran into the chunk edge, so it may be a prefix of a
     longer match. Re-match the same pattern there on the full text. A timeout
-    or a failed re-match still covers through ``window_end``: a known start
-    is never left raw, and the truncated window slice is not the result we
-    keep when the real end is longer.
+    fails closed through EOF: a known start is never left raw, and a secret
+    in a later window cannot leak after the scanner has become unreliable.
     """
     try:
         found = _match_at(pattern, text, abs_start)
     except Exception as exc:
         if _timeout_error(exc):
-            _warn_once("extra pattern timed out; redacted through the current window")
-            return window_end
+            _warn_once("extra pattern timed out; redacted through the end of the text")
+            return len(text)
         raise
     if found is None or found.start() != abs_start or found.end() <= abs_start:
         return window_end
@@ -833,13 +833,13 @@ def _true_end(pattern: _ExtraPattern, text: str, abs_start: int, window_end: int
 
 def _spans_in_window(
     pattern: _ExtraPattern, text: str, start: int, end: int, own_end: int
-) -> List[Tuple[int, int]]:
+) -> Tuple[List[Tuple[int, int]], bool]:
     try:
         matches = _finditer(pattern, text[start:end])
     except Exception as exc:
         if _timeout_error(exc):
-            _warn_once("skipped extra pattern (timed out)")
-            return []
+            _warn_once("extra pattern timed out; redacted through the end of the text")
+            return [(start, len(text))], True
         raise
     spans: List[Tuple[int, int]] = []
     claimed: set[int] = set()
@@ -854,7 +854,9 @@ def _spans_in_window(
         if abs_end >= end and end < len(text):
             abs_end = _true_end(pattern, text, abs_start, end)
         spans.append((abs_start, abs_end))
-    return spans
+        if abs_end >= len(text):
+            return spans, True
+    return spans, False
 
 
 def _apply_spans(text: str, spans: List[Tuple[int, int]]) -> Tuple[str, int]:
@@ -875,10 +877,13 @@ def _apply_extra(pattern: _ExtraPattern, text: str) -> Tuple[str, int]:
     """One span per match start. A later window does not claim that start again."""
     by_start: dict[int, int] = {}
     for start, end, own_end in _chunk_windows(len(text)):
-        for span_start, span_end in _spans_in_window(pattern, text, start, end, own_end):
+        spans, timed_out = _spans_in_window(pattern, text, start, end, own_end)
+        for span_start, span_end in spans:
             previous = by_start.get(span_start)
             if previous is None or span_end > previous:
                 by_start[span_start] = span_end
+        if timed_out:
+            break
     if not by_start:
         return text, 0
     return _apply_spans(text, list(by_start.items()))

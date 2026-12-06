@@ -117,6 +117,71 @@ class MutabilityContractTests(unittest.TestCase):
         self.assertIn("FastAPI for backend", text)
         self.assertIn("Tailwind v3 for styling", text)
 
+    def test_rejected_initial_creation_succeeds_but_append_is_frozen(self) -> None:
+        loc = store.add_memory(
+            "Do not use plaintext tokens",
+            kind="rejected",
+            name="plaintext-tokens",
+            project="myrepo",
+            collection="architecture",
+            auto_sync=False,
+        )
+        p = store.resolve_memory_path(loc)
+        self.assertIn("notes/rejected/architecture/", loc)
+        self.assertTrue(p.is_file())
+        initial_content = p.read_text(encoding="utf-8")
+        self.assertIn("Do not use plaintext tokens", initial_content)
+
+        with self.assertRaises(ValueError) as ctx:
+            store.add_memory(
+                "Additional rejection rationale",
+                kind="rejected",
+                name="plaintext-tokens",
+                project="myrepo",
+                collection="architecture",
+                auto_sync=False,
+            )
+        self.assertIn("Cannot append to existing", str(ctx.exception))
+        self.assertIn("frozen 'notes/rejected/'", str(ctx.exception))
+        self.assertEqual(p.read_text(encoding="utf-8"), initial_content)
+
+        second = store.add_memory(
+            "A separate rejected tranche",
+            kind="rejected",
+            name="separate-tranche",
+            project="myrepo",
+            collection="architecture",
+            auto_sync=False,
+        )
+        self.assertNotEqual(loc, second)
+        self.assertTrue(store.resolve_memory_path(second).is_file())
+
+        line_no = next(
+            number
+            for number, line in enumerate(initial_content.splitlines(), start=1)
+            if "Do not use plaintext tokens" in line
+        )
+        with self.assertRaises(ValueError) as delete_ctx:
+            store.delete_memory(f"{loc}:{line_no}", auto_sync=False)
+        self.assertIn("frozen 'notes/rejected/'", str(delete_ctx.exception))
+        self.assertEqual(p.read_text(encoding="utf-8"), initial_content)
+
+    def test_rejected_write_creation_succeeds_but_overwrite_is_frozen(self) -> None:
+        file_id = "project/myrepo/notes/rejected/feature/direct-freeze.md"
+        store.write_memory_file(file_id, "# Direct Freeze\n\n- Initial rejected note\n", auto_sync=False)
+        p = store.resolve_memory_path(file_id)
+        initial_content = p.read_text(encoding="utf-8")
+
+        with self.assertRaises(ValueError) as ctx:
+            store.write_memory_file(
+                file_id,
+                "# Direct Freeze\n\n- Mutated rejected note\n",
+                auto_sync=False,
+            )
+        self.assertIn("Cannot overwrite existing", str(ctx.exception))
+        self.assertIn("frozen 'notes/rejected/'", str(ctx.exception))
+        self.assertEqual(p.read_text(encoding="utf-8"), initial_content)
+
 
 if __name__ == "__main__":
     unittest.main()

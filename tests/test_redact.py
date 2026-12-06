@@ -309,7 +309,26 @@ class RedactUnitTests(unittest.TestCase):
         for length in (201, 500, 4097, 9000):
             check("tok_" + ("字" * (length - 4)), word)
 
-    def test_extra_rematch_timeout_redacts_through_window(self) -> None:
+    def test_sk_token_pattern_matches_canonical_vectors(self) -> None:
+        secrets = (
+            "sk-1234567890",
+            "sk-abcdefghijklmnopqrstuvwxyz",
+            "sk-ant-api03-abcdefghijklmnopqrstuvwxyz",
+            "sk-proj-ab12cd34ef56gh78zz90",
+            "sk-or-v1-0123456789abcdef0123456789abcdef",
+            "sk-live-1234567890abcdef",
+        )
+        for secret in secrets:
+            out = redact_secrets(f"prefix {secret} suffix", use_config=False)
+            self.assertNotIn(secret, out.text, secret)
+            self.assertIn(REDACTED, out.text)
+
+        for stem in ("sk-implementation-details", "sk-implementation", "sk-short"):
+            out = redact_secrets(f"prefix {stem} suffix", use_config=False)
+            self.assertIn(stem, out.text)
+            self.assertEqual(out.count, 0)
+
+    def test_extra_rematch_timeout_redacts_through_eof(self) -> None:
         start = MAX_EXTRA_CHUNK - MAX_EXTRA_MATCH - 1
         secret = "tok_" + ("b" * 496)
         text = ("q" * start) + secret + " tail"
@@ -317,9 +336,17 @@ class RedactUnitTests(unittest.TestCase):
             out = redact_secrets(text, extra_patterns=[r"tok_[A-Za-z0-9]+"], use_config=False)
         self.assertNotIn("tok_", out.text)
         self.assertEqual(out.count, 1)
-        self.assertTrue(out.text.startswith(("q" * start) + REDACTED))
-        # Fail closed covers at least the window. The tail past that edge stays.
-        self.assertIn(text[MAX_EXTRA_CHUNK:], out.text)
+        self.assertEqual(out.text, ("q" * start) + REDACTED)
+
+    def test_extra_window_timeout_redacts_tail_secret_through_eof(self) -> None:
+        tail_secret = "corp_Abcd1234Wxyz"
+        text = ("n" * (MAX_EXTRA_CHUNK + 100)) + tail_secret
+        self.assertGreater(len(text), MAX_EXTRA_CHUNK)
+        with patch("agents_memory.redact._finditer", side_effect=TimeoutError("slow")):
+            out = redact_secrets(text, extra_patterns=[r"corp_[A-Za-z0-9]{12}"], use_config=False)
+        self.assertNotIn(tail_secret, out.text)
+        self.assertEqual(out.text, REDACTED)
+        self.assertEqual(out.count, 1)
 
     def test_sync_module_does_not_redact(self) -> None:
         source = (ROOT / "src" / "agents_memory" / "sync.py").read_text(encoding="utf-8")

@@ -2590,7 +2590,16 @@ def read_memory_file(file_id_or_path: str) -> str:
     """Read the raw content of any memory or rule file by id or path."""
     path = resolve_memory_path(file_id_or_path)
     if not path.is_file():
-        raise FileNotFoundError(f"Memory file not found: {file_id_or_path}")
+        raise FileNotFoundError(
+            f"Memory file not found: {file_id_or_path}. Do NOT retry the "
+            "identical id - discover valid ids first (search_memory or the "
+            "files list). file_ids are namespaced: 'user/<path>' (user plane, "
+            "e.g. 'user/USER.md', 'user/notes/preferences/x.md'), "
+            "'workspace/<path>', 'project/<slug>/<path>', 'rules/<name>'. "
+            "Bare names like 'USER.md' resolve against the user plane only "
+            "when it is configured; a missing file means the id is wrong or "
+            "the file genuinely does not exist yet."
+        )
     return _read(path)
 
 

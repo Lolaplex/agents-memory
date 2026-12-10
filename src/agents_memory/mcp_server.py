@@ -84,8 +84,11 @@ mcp.add_tool = _add_tool  # type: ignore[method-assign]
 
 
 @mcp.tool()
-def search_memory(query: str, project: str = "") -> str:
+def search_memory(query: str, project: str = "", scope: str = "") -> str:
     """Search typed markdown. Empty project= is the user store only (~/.agents/memory).
+
+    scope=workspace|user restricts the plane on split user-plane hosts
+    (default unions workspace + user memory, workspace hits first).
 
     Pass project=<slug> for that clone plus the user store. project=* searches every
     registered clone. Exact substring first (max two hits per file, hash ids), then
@@ -93,7 +96,7 @@ def search_memory(query: str, project: str = "") -> str:
     get_project_memories(slug) or pass project=. Does not search product chat/jsonl.
     """
     try:
-        hits = store_search(query, project=project)
+        hits = store_search(query, project=project, scope=scope)
         if not hits:
             return f"No local memories for '{query}'" + (f" in {project}" if project else "")
         lines = [f"Found {len(hits)} hits:"]
@@ -111,6 +114,7 @@ def add_memory(
     name: str = "",
     project: str = "",
     collection: str = "",
+    scope: str = "",
 ) -> str:
     """File a durable fact in the right folder. Auto-syncs to all IDEs/CLIs.
 
@@ -141,6 +145,7 @@ def add_memory(
             name=name,
             project=project,
             collection=collection,
+            scope=scope,
         )
         if not isinstance(loc, MemoryReceipt):
             raise RuntimeError("add_memory returned no verified receipt")

@@ -122,6 +122,78 @@ def _current_workspace(workspace: "Workspace | None" = None):
     return _StandaloneWorkspace.from_env()
 
 
+def _resolve_user_plane(ws):
+    """The initialized user plane for ``ws``, or ``None``.
+
+    Zero-exception privacy gates: explicit memory-path overrides and shared
+    workspaces never resolve a user plane. Unmigrated hosts (no
+    ``<host>/users/<uid>/user.json``) resolve to ``None`` so every caller
+    falls back to the legacy workspace memory unchanged.
+    """
+    if _explicit_memory_path():
+        return None
+    # A patched/mutated module path attr (USER_MEMORY, AGENTS_RULES, ...) is
+    # a test/debug override of the same class as AGENTS_MEMORY_DIR: it wins
+    # over the user plane, so legacy patch-based harnesses never observe a
+    # plane they did not set up.
+    module_dict = sys.modules[__name__].__dict__
+    if any(
+        name in module_dict
+        for name in (
+            "USER_MEMORY",
+            "MEMORY",
+            "AGENTS_RULES",
+            "AGENTS_SKILLS",
+            "USER_MD",
+            "PROJECTS_MD",
+            "SCAN_JSON",
+            "INGEST_JSON",
+        )
+    ):
+        return None
+    try:
+        if callable(getattr(ws, "is_shared", None)) and ws.is_shared():
+            return None
+    except Exception:
+        return None
+    host = getattr(ws, "host", None)
+    if host is None or not callable(getattr(host, "owner_user_id", None)):
+        # Standalone fallback views carry no user API; when agents-workspace
+        # is importable the real Host for the same dir usually is.
+        if Workspace is None:
+            return None
+        try:
+            from agents_workspace import Host
+
+            host = Host(getattr(host, "dir", None) or Path.home() / ".agents")
+        except Exception:
+            return None
+    try:
+        raw_dir = (os.environ.get("AGENTS_USER_DIR") or "").strip()
+        if raw_dir:
+            udir = Path(raw_dir).expanduser()
+            uid = (os.environ.get("AGENTS_USER") or "").strip() or udir.name
+            if (udir / "user.json").is_file() and callable(
+                getattr(host, "user_exists", None)
+            ) and host.user_exists(uid):
+                return host.user(uid)
+            return None
+        raw_user = (os.environ.get("AGENTS_USER") or "").strip()
+        if raw_user and callable(getattr(host, "resolve_user", None)):
+            try:
+                return host.resolve_user(raw_user, create=False)
+            except (ValueError, Exception):
+                return None
+        if not callable(getattr(host, "owner_user_id", None)):
+            return None
+        uid = host.owner_user_id(create=False)
+        if uid and host.user_exists(uid):
+            return host.user(uid)
+    except Exception:
+        return None
+    return None
+
+
 def is_engine_repo(repo: Path) -> bool:
     """True for this engine clone — no in-tree ``.agents/`` or ``.cursor/``."""
     try:
@@ -145,21 +217,73 @@ class MemoryStore:
     """Every memory path for one workspace. Paths resolve from the object,
     never from import-time state, so two workspaces in one process stay apart."""
 
-    __slots__ = ("ws",)
+    __slots__ = ("ws", "user_plane")
 
     def __init__(self, workspace: "Workspace | None" = None) -> None:
         self.ws = _current_workspace(workspace)
+        self.user_plane = _resolve_user_plane(self.ws)
 
     @property
     def home(self) -> Path:
         return self.ws.dir
 
     @property
+    def is_shared_workspace(self) -> bool:
+        return bool(
+            callable(getattr(self.ws, "is_shared", None)) and self.ws.is_shared()
+        )
+
+    @property
+    def workspace_memory(self) -> Path:
+        """Strictly ``<ws>/memory`` — never the user plane."""
+        return self.ws.memory
+
+    @property
+    def workspace_rules(self) -> Path:
+        return self.ws.rules
+
+    @property
+    def user_memory(self) -> Path:
+        if self.user_plane is not None:
+            return self.user_plane.memory
+        return self.ws.memory
+
+    @property
+    def user_rules(self) -> Path:
+        if self.user_plane is not None:
+            return self.user_plane.rules
+        return self.ws.rules
+
+    @property
+    def user_skills(self) -> Path:
+        if self.user_plane is not None:
+            return self.user_plane.skills
+        return self.ws.skills
+
+    @property
+    def profile_md(self) -> Path:
+        return self.user_memory / "profile.md"
+
+    @property
+    def has_split_user_plane(self) -> bool:
+        return bool(
+            self.user_plane is not None
+            and self.user_plane.memory != self.ws.memory
+        )
+
+    @property
     def rules(self) -> Path:
+        # Standalone IDE/CLI mode (no AGENTS_WORKSPACE): the user plane is
+        # the primary store. Workspace turns keep <ws>/rules and layer the
+        # user rules explicitly in rules.py.
+        if self.user_plane is not None and not _agent_turn():
+            return self.user_plane.rules
         return self.ws.rules
 
     @property
     def memory(self) -> Path:
+        if self.user_plane is not None:
+            return self.user_plane.memory
         return self.ws.memory
 
     @property
@@ -232,6 +356,8 @@ class MemoryStore:
 
     @property
     def skills(self) -> Path:
+        if self.user_plane is not None and not _agent_turn():
+            return self.user_plane.skills
         return self.ws.skills
 
     @property
@@ -249,7 +375,19 @@ _STORES: dict[str, MemoryStore] = {}
 def memory_store(workspace: "Workspace | None" = None) -> MemoryStore:
     """The store for ``workspace`` (env-selected when None), cached per dir."""
     ws = _current_workspace(workspace)
-    key = str(ws.dir.resolve() if ws.dir.exists() else ws.dir)
+    plane = _resolve_user_plane(ws)
+    shared = bool(callable(getattr(ws, "is_shared", None)) and ws.is_shared())
+    key = "|".join(
+        [
+            str(ws.dir.resolve() if ws.dir.exists() else ws.dir),
+            str(getattr(plane, "dir", "") or ""),
+            "1" if shared else "0",
+            "1" if _agent_turn() else "0",
+            (os.environ.get("AGENTS_USER") or "").strip(),
+            (os.environ.get("AGENTS_USER_DIR") or "").strip(),
+            (os.environ.get("AGENTS_MEMORY_DIR") or "").strip(),
+        ]
+    )
     cached = _STORES.get(key)
     if cached is None or cached.ws is not ws:
         cached = MemoryStore(ws)
@@ -2307,11 +2445,24 @@ def line_content_hash(text: str) -> str:
 
 def file_id(path: Path) -> str:
     path = path.resolve()
+    ms = memory_store()
+    if ms.has_split_user_plane:
+        try:
+            rel = path.relative_to(ms.workspace_memory.resolve())
+            return f"workspace/{rel.as_posix()}"
+        except ValueError:
+            pass
     try:
         rel = path.relative_to(_attr("USER_MEMORY").resolve())
         return f"user/{rel.as_posix()}"
     except ValueError:
         pass
+    if ms.has_split_user_plane:
+        try:
+            rel = path.relative_to(ms.workspace_rules.resolve())
+            return f"workspace-rules/{rel.as_posix()}"
+        except ValueError:
+            pass
     try:
         rel = path.relative_to(_attr("AGENTS_RULES").resolve())
         return f"rules/{rel.as_posix()}"
@@ -2355,7 +2506,22 @@ def resolve_memory_path(rel: str) -> Path:
     raw = Path(rel)
     if raw.is_absolute() or rel.startswith("/"):
         target = raw.resolve()
+        ms = memory_store()
+        if ms.is_shared_workspace:
+            # Zero-exception privacy gate: shared workspaces never read or
+            # write inside the user plane, whatever the caller passes.
+            users_root = getattr(ms.ws.host, "users_dir", None)
+            if users_root is not None:
+                try:
+                    if target.is_relative_to(Path(users_root).resolve()):
+                        raise ValueError(
+                            f"memory path {rel!r} escapes every store root"
+                        )
+                except OSError:
+                    pass
         bases = [_attr("USER_MEMORY"), _attr("AGENTS_RULES")]
+        if ms.has_split_user_plane:
+            bases.extend([ms.workspace_memory, ms.workspace_rules])
         bases.extend(p.memory_dir for p in parse_projects())
         for base in bases:
             try:
@@ -2377,6 +2543,18 @@ def resolve_memory_path(rel: str) -> Path:
         from .skills import active_skills_path
 
         return active_skills_path()
+    if rel in ("user/profile.md", "profile.md"):
+        return _attr("USER_MEMORY") / "profile.md"
+    if rel.startswith("workspace/"):
+        return _confine(
+            memory_store().workspace_memory, rel[len("workspace/") :], "workspace"
+        )
+    if rel.startswith("workspace-rules/"):
+        return _confine(
+            memory_store().workspace_rules,
+            rel[len("workspace-rules/") :],
+            "workspace-rules",
+        )
     if rel.startswith("rules/"):
         return _confine(_attr("AGENTS_RULES"), rel[len("rules/") :], "rules")
     if rel.startswith("user/"):
@@ -2417,7 +2595,10 @@ def read_memory_file(file_id_or_path: str) -> str:
 
 
 def write_memory_file(
-    file_id_or_path: str, content: str, auto_sync: Optional[bool] = None
+    file_id_or_path: str,
+    content: str,
+    auto_sync: Optional[bool] = None,
+    scope: str = "",
 ) -> MemoryReceipt:
     """Write/overwrite any memory or rule file and automatically sync to all IDEs/CLIs.
 
@@ -2429,6 +2610,14 @@ def write_memory_file(
     """
     from .redact import redact_secrets
 
+    scope = (scope or "").strip().lower()
+    ms = memory_store()
+    if scope == "user" and ms.is_shared_workspace:
+        raise PermissionError("cannot write to user memory from a shared workspace")
+    if scope == "workspace" and not file_id_or_path.startswith(
+        ("user/", "workspace/", "project/", "rules/", "workspace-rules/")
+    ):
+        file_id_or_path = f"workspace/{file_id_or_path}"
     auto_sync = _auto_sync(auto_sync)
     red = redact_secrets(content)
     content = red.text
@@ -2496,7 +2685,31 @@ def project_slug_for_cwd(cwd: Optional[Path] = None) -> str:
 
 
 def iter_user_memory_files() -> List[Path]:
-    return [p for p in _markdown_under(_attr("USER_MEMORY")) if "mirror" not in p.parts]
+    """Markdown under the user-plane memory (``<ws>/memory`` when unsplit).
+
+    Uses the module-attr resolution chain so patched test/debug overrides
+    win, exactly like the legacy user store."""
+    return [
+        p
+        for p in _markdown_under(_attr("USER_MEMORY"))
+        if "mirror" not in p.parts
+    ]
+
+
+def iter_workspace_memory_files() -> List[Path]:
+    """Markdown strictly under ``<ws>/memory`` — empty when unsplit (the
+    workspace memory IS the user memory on unmigrated hosts)."""
+    ms = memory_store()
+    if not ms.has_split_user_plane:
+        return []
+    return [
+        p
+        for p in _markdown_under(ms.workspace_memory)
+        if "mirror" not in p.parts
+    ]
+
+
+_SEARCH_SCOPES = frozenset({"", "workspace", "user", "project", "all"})
 
 
 def iter_project_memory_files(slug: str = "") -> List[Path]:
@@ -2657,12 +2870,69 @@ def _fts_file_hit(fid: str, query: str) -> Optional[dict[str, Any]]:
     return None
 
 
-def search_memory(query: str, project: str = "", limit: int = 20) -> List[dict]:
-    """Exact substring first (capped per file), then FTS5 fill from other files."""
+def _scoped_search_files(ms: MemoryStore, scope: str, token: str) -> List[Path]:
+    """File set for one search: scope-aware plane union with dedupe."""
+    if not ms.has_split_user_plane:
+        # Unmigrated host: legacy behavior for every scope.
+        return iter_memory_files(project=token)
+    seen: set[str] = set()
+    out: List[Path] = []
+
+    def _add(paths: List[Path]) -> None:
+        for path in paths:
+            key = str(path.resolve()).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(path)
+
+    if scope == "project":
+        _add(iter_project_memory_files(token))
+        return out
+    if scope == "all":
+        # Genuinely all planes: workspace + user + every project memory file.
+        _add(iter_workspace_memory_files())
+        _add(iter_user_memory_files())
+        _add(iter_project_memory_files(""))
+        return out
+
+    project_files: List[Path] = []
+    if token == SEARCH_ALL:
+        project_files = iter_project_memory_files("")
+    elif token:
+        project_files = iter_project_memory_files(token)
+    if scope == "workspace":
+        _add(iter_workspace_memory_files())
+    elif scope == "user":
+        _add(iter_user_memory_files())
+    else:
+        # Default: workspace hits first, then user-plane memory.
+        _add(iter_workspace_memory_files())
+        _add(iter_user_memory_files())
+    _add(project_files)
+    return out
+
+
+def search_memory(
+    query: str, project: str = "", limit: int = 20, scope: str = ""
+) -> List[dict]:
+    """Exact substring first (capped per file), then FTS5 fill from other files.
+
+    ``scope`` selects the store plane: ``""`` (workspace+user on split solo
+    hosts, legacy user store otherwise), ``"workspace"``, ``"user"`` or
+    ``"project"``/``"all"``. Shared workspaces never touch the user plane —
+    an explicit ``scope="user"`` there raises ``PermissionError``.
+    """
+    scope = (scope or "").strip().lower()
+    if scope not in _SEARCH_SCOPES:
+        raise ValueError(f"invalid search scope: {scope!r}")
+    ms = memory_store()
+    if ms.is_shared_workspace and scope == "user":
+        raise PermissionError("user memory is disabled in shared workspaces")
     limit = max(1, limit)
     q = query.lower().strip()
     token = resolve_search_project(project)
-    files = iter_memory_files(project=token)
+    files = _scoped_search_files(ms, scope, token)
     exact: List[dict[str, Any]] = []
     per_file: dict[str, int] = {}
     for path in files:
@@ -2693,7 +2963,7 @@ def search_memory(query: str, project: str = "", limit: int = 20) -> List[dict]:
     seen_files = set(seen_first)
 
     idx = _attr("USER_MEMORY") / ".index" / "fts.sqlite"
-    if idx.is_file() and len(hits) < limit:
+    if scope in ("", "user", "all") and idx.is_file() and len(hits) < limit:
         try:
             from .index import search_hybrid
 
@@ -2784,8 +3054,10 @@ def memory_file_for(
     name: str = "",
     project: str = "",
     collection: str = "",
+    base_dir: "Path | None" = None,
 ) -> Path:
-    """Resolve where a fact belongs."""
+    """Resolve where a fact belongs. ``base_dir`` overrides the user-store
+    root for non-project writes (workspace vs user-plane routing)."""
     kind = (kind or "").strip().lower()
     name = (name or "").strip()
     project = (project or "").strip()
@@ -2802,16 +3074,16 @@ def memory_file_for(
                 if p.path_obj.is_dir():
                     p.memory_dir.mkdir(parents=True, exist_ok=True)
                     return p.memory_dir / "facts.md"
-                return _attr("USER_MEMORY") / "notes" / "projects" / slugify_name(slug) / "facts.md"
-        return _attr("USER_MEMORY") / f"{slugify_name(name or 'facts')}.md"
+                return (base_dir if base_dir is not None else _attr("USER_MEMORY")) / "notes" / "projects" / slugify_name(slug) / "facts.md"
+        return (base_dir if base_dir is not None else _attr("USER_MEMORY")) / f"{slugify_name(name or 'facts')}.md"
 
     if kind == "scratch" or collection == "scratch":
         return (
-            _attr("USER_MEMORY") / "notes" / "scratch" / f"{slugify_name(name or 'captured')}.md"
+            (base_dir if base_dir is not None else _attr("USER_MEMORY")) / "notes" / "scratch" / f"{slugify_name(name or 'captured')}.md"
         )
 
     if kind in {"staging", "captured"} and not project:
-        return _attr("USER_MEMORY") / "staging" / f"{slugify_name(name or 'captured')}.md"
+        return (base_dir if base_dir is not None else _attr("USER_MEMORY")) / "staging" / f"{slugify_name(name or 'captured')}.md"
 
     if kind in NOTE_LIFECYCLES:
         if not project:
@@ -2852,22 +3124,22 @@ def memory_file_for(
             coll = collection.strip()
             if coll in registered:
                 return (
-                    _attr("USER_MEMORY")
+                    (base_dir if base_dir is not None else _attr("USER_MEMORY"))
                     / "notes"
                     / "projects"
                     / slugify_name(coll)
                     / f"{stem}.md"
                 )
-            return _attr("USER_MEMORY") / "notes" / slugify_name(coll) / f"{stem}.md"
+            return (base_dir if base_dir is not None else _attr("USER_MEMORY")) / "notes" / slugify_name(coll) / f"{stem}.md"
         if project:
             return (
-                _attr("USER_MEMORY")
+                (base_dir if base_dir is not None else _attr("USER_MEMORY"))
                 / "notes"
                 / "projects"
                 / slugify_name(project)
                 / f"{stem}.md"
             )
-        return _attr("USER_MEMORY") / "notes" / "scratch" / f"{stem}.md"
+        return (base_dir if base_dir is not None else _attr("USER_MEMORY")) / "notes" / "scratch" / f"{stem}.md"
 
     if kind in {"preference", "preferences"}:
         stem = slugify_name(name or "preferences")
@@ -2875,7 +3147,7 @@ def memory_file_for(
             p = projects_by_slug().get(project)
             if p:
                 return p.memory_dir / "notes" / "preferences" / f"{stem}.md"
-        return _attr("USER_MEMORY") / "notes" / "preferences" / f"{stem}.md"
+        return (base_dir if base_dir is not None else _attr("USER_MEMORY")) / "notes" / "preferences" / f"{stem}.md"
 
     if kind in {"rule", "rules"}:
         stem = slugify_name(name or "rules")
@@ -2891,7 +3163,7 @@ def memory_file_for(
             p = projects_by_slug().get(project)
             if p:
                 return p.memory_dir / "notes" / "conventions" / f"{stem}.md"
-        return _attr("USER_MEMORY") / "notes" / "conventions" / f"{stem}.md"
+        return (base_dir if base_dir is not None else _attr("USER_MEMORY")) / "notes" / "conventions" / f"{stem}.md"
 
     if kind in {"project", "projects"}:
         slug = slugify_name(name or project)
@@ -2899,11 +3171,11 @@ def memory_file_for(
         if p:
             ensure_project_file(p)
             return p.user_link_path
-        return _attr("USER_MEMORY") / "projects" / slug / "README.md"
+        return (base_dir if base_dir is not None else _attr("USER_MEMORY")) / "projects" / slug / "README.md"
 
     if kind in KIND_FOLDERS:
         stem = slugify_name(name or project)
-        return _attr("USER_MEMORY") / KIND_FOLDERS[kind] / f"{stem}.md"
+        return (base_dir if base_dir is not None else _attr("USER_MEMORY")) / KIND_FOLDERS[kind] / f"{stem}.md"
 
     if project:
         p = projects_by_slug().get(project)
@@ -2913,7 +3185,7 @@ def memory_file_for(
         if p.path_obj.is_dir():
             p.memory_dir.mkdir(parents=True, exist_ok=True)
             return p.memory_dir / "facts.md"
-        return _attr("USER_MEMORY") / "notes" / "projects" / slugify_name(project) / "facts.md"
+        return (base_dir if base_dir is not None else _attr("USER_MEMORY")) / "notes" / "projects" / slugify_name(project) / "facts.md"
 
     raise ValueError(KIND_HELP)
 
@@ -2984,6 +3256,7 @@ def add_memory(
     project: str = "",
     collection: str = "",
     auto_sync: Optional[bool] = None,
+    scope: str = "",
 ) -> MemoryReceipt:
     """File a durable fact. kind+name → taxonomy; project= alone → facts.md (direct fact).
 
@@ -2996,13 +3269,31 @@ def add_memory(
     from .ingest_common import scrub
     from .redact import redact_secrets
 
+    scope = (scope or "").strip().lower()
+    if scope not in ("", "workspace", "user", "project"):
+        raise ValueError(f"invalid memory scope: {scope!r}")
+    ms = memory_store()
+    if ms.is_shared_workspace and scope == "user":
+        raise PermissionError("cannot write to user memory from a shared workspace")
     auto_sync = _auto_sync(auto_sync)
     raw = fact.strip()
     red = redact_secrets(raw)
     fact = scrub(red.text)
     if not fact:
         raise ValueError("empty fact")
-    path = memory_file_for(kind=kind, name=name, project=project, collection=collection)
+    base_dir = None
+    if ms.has_split_user_plane and not project and scope != "project":
+        # Split host: route non-project writes explicitly. Inside a workspace
+        # turn the workspace is the safe default; standalone IDE/CLI writes
+        # land in the user plane.
+        effective = scope or ("workspace" if _agent_turn() else "user")
+        base_dir = (
+            ms.workspace_memory if effective == "workspace" else ms.user_memory
+        )
+    path = memory_file_for(
+        kind=kind, name=name, project=project, collection=collection,
+        base_dir=base_dir,
+    )
     _refuse_rules_write(path)
     existed = path.exists()
     if existed:

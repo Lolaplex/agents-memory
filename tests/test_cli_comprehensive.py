@@ -30,6 +30,9 @@ class CLIComprehensiveTests(unittest.TestCase):
         self.env = dict(os.environ)
         self.env["PYTHONPATH"] = str(ROOT / "src")
         self.env["AGENTS_MEMORY_DIR"] = str(self.user)
+        # hermetic host: never let CLI subprocesses resolve/mint in the real
+        # live host (~/.agents) — entry resolution would rewrite its agents.json
+        self.env["AGENTS_HOST_DIR"] = str(self.root / "host")
 
     def tearDown(self):
         self.tmp.cleanup()

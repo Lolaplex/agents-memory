@@ -324,6 +324,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument("--name", "-n", default="", help="File name/stem")
         parser.add_argument("--project", "-p", default="", help="Project slug")
         parser.add_argument("--collection", "-c", default="", help="Collection name")
+        parser.add_argument("--scope", default="", help="Store plane: workspace|user|project")
         try:
             ns = parser.parse_args(rest)
         except SystemExit:
@@ -339,6 +340,7 @@ def main(argv: list[str] | None = None) -> int:
                 name=ns.name,
                 project=ns.project,
                 collection=ns.collection,
+                scope=ns.scope,
             )
             if not isinstance(loc, MemoryReceipt):
                 print("Error saving memory: no verified receipt", file=sys.stderr)
@@ -366,6 +368,7 @@ def main(argv: list[str] | None = None) -> int:
             action="store_true",
             help="Search every registered clone plus the user store.",
         )
+        parser.add_argument("--scope", default="", help="Store plane: workspace|user|project|all")
         try:
             ns = parser.parse_args(rest)
         except SystemExit:
@@ -376,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
             proj = ns.project.strip()
         else:
             proj = project_slug_for_cwd()
-        hits = search_memory(" ".join(ns.query), project=proj)
+        hits = search_memory(" ".join(ns.query), project=proj, scope=ns.scope)
         for hit in hits:
             print(f"{hit.get('id', '?')} {hit.get('text', '')}")
         return 0

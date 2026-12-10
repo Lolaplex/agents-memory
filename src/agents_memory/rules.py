@@ -204,18 +204,45 @@ def _rule_line_indexes(lines: List[str]) -> List[int]:
     return [i for i, raw in enumerate(lines) if _rule_line(raw)]
 
 
+def _parse_rules_file(path) -> List[str]:
+    try:
+        if not path.is_file():
+            return []
+        return parse_rules(path.read_text(encoding="utf-8"))
+    except OSError:
+        return []
+
+
 def load_rules(project: Optional[str] = None) -> List[str]:
-    """Rules from the global file, or from one project overlay. Missing file -> []."""
+    """Rules from the global file, or from one project overlay. Missing file -> [].
+
+    On split user-plane hosts the global frame layers user rules first and
+    workspace rules after (exact-line deduped). Shared workspaces read ONLY
+    the workspace rules — user-plane rules never cross the privacy gate.
+    """
+    if project is None:
+        try:
+            ms = store.memory_store()
+        except Exception:
+            ms = None
+        if ms is not None and ms.is_shared_workspace:
+            # Zero exceptions: never the user plane, never the legacy
+            # user-store fallback location.
+            return _parse_rules_file(ms.workspace_rules / "HARD.md")
+        if ms is not None and ms.has_split_user_plane:
+            user_rules = _parse_rules_file(ms.user_rules / "HARD.md")
+            ws_rules = _parse_rules_file(ms.workspace_rules / "HARD.md")
+            if user_rules or ws_rules:
+                out: List[str] = list(user_rules)
+                for line in ws_rules:
+                    if line not in out:
+                        out.append(line)
+                return out
     try:
         path = _rules_read_path(project)
     except RulesError:
         return []
-    if not path.is_file():
-        return []
-    try:
-        return parse_rules(path.read_text(encoding="utf-8"))
-    except OSError:
-        return []
+    return _parse_rules_file(path)
 
 
 # --- budget -------------------------------------------------------------------

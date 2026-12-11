@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -71,6 +72,16 @@ class UserPlaneCase(unittest.TestCase):
                 os.environ[key] = val
         self._clear_caches()
 
+    @contextmanager
+    def applied_env(self, env: dict):
+        """Apply one resolver-produced env byte-for-byte, with no inherited vars."""
+        with patch.dict(os.environ, dict(env), clear=True):
+            self._clear_caches()
+            try:
+                yield
+            finally:
+                self._clear_caches()
+
     def make_ws(self, ws_id: str = "demo", *, shared: bool = False, members: int = 0):
         ws = self.host.create(ws_id, env=os.environ)
         if shared:
@@ -102,13 +113,17 @@ class TestUnmigratedBackcompat(UserPlaneCase):
         self.assertTrue(hits)
         self.assertTrue(str(hits[0]["file"]).startswith("user/"))
 
-    def test_explicit_memory_dir_override_wins(self):
-        self.make_user_plane()
+    def test_explicit_memory_dir_on_uninitialized_host_keeps_legacy_behavior(self):
         custom = self.root / "custom-mem"
         custom.mkdir()
-        self.set_env(AGENTS_MEMORY_DIR=str(custom))
+        (custom / "USER.md").write_text("# User\nstandalone-override-canary", encoding="utf-8")
+        self.set_env(AGENTS_WORKSPACE=None, AGENTS_MEMORY_DIR=str(custom))
         ms = memory_store()
         self.assertIsNone(ms.user_plane)
+        self.assertFalse(ms.has_split_user_plane)
+        self.assertEqual(ms.memory, custom)
+        hits = search_memory("standalone-override-canary")
+        self.assertTrue(hits, "unmigrated standalone memory overrides must keep working")
 
 
 class TestStandaloneMode(UserPlaneCase):
@@ -136,6 +151,24 @@ class TestStandaloneMode(UserPlaneCase):
         hits = search_memory("broken-host-fact")
         self.assertTrue(hits)
 
+    def test_explicit_memory_dir_scopes_workspace_memory_not_user_plane(self):
+        user = self.make_user_plane()
+        custom = self.root / "custom-mem"
+        (user.memory).mkdir(parents=True, exist_ok=True)
+        (custom / "notes").mkdir(parents=True)
+        (user.memory / "USER.md").write_text("# User\ninitialized-plane-canary", encoding="utf-8")
+        (custom / "notes" / "override.md").write_text("workspace-override-canary", encoding="utf-8")
+        self.set_env(AGENTS_WORKSPACE=None, AGENTS_MEMORY_DIR=str(custom))
+        ms = memory_store()
+        self.assertIsNotNone(ms.user_plane)
+        self.assertTrue(ms.has_split_user_plane)
+        self.assertEqual(ms.memory, user.memory)
+        self.assertEqual(ms.workspace_memory, custom)
+        user_hits = search_memory("initialized-plane-canary", scope="user")
+        self.assertTrue(user_hits)
+        ws_hits = search_memory("workspace-override-canary", scope="workspace")
+        self.assertTrue(ws_hits)
+
 
 class TestSoloTurnRouting(UserPlaneCase):
     def setup_solo(self):
@@ -146,7 +179,7 @@ class TestSoloTurnRouting(UserPlaneCase):
         (user.memory / "USER.md").write_text("# User\nuser-plane-fact", encoding="utf-8")
         (ws.memory / "notes").mkdir(parents=True, exist_ok=True)
         (ws.memory / "notes" / "wsnote.md").write_text("workspace-fact", encoding="utf-8")
-        self.set_env(AGENTS_WORKSPACE=ws.id)
+        self.set_env(**ws.env(base={}, role="turn"))
         return user, ws
 
     def test_split_plane_properties(self):
@@ -258,6 +291,127 @@ class TestSoloTurnRouting(UserPlaneCase):
         self.assertEqual(rules.count("shared-rule"), 1)
         # user rules first, workspace appended
         self.assertLess(rules.index("user-rule-one"), rules.index("ws-rule-one"))
+
+
+class TestWorkspaceEnvContract(UserPlaneCase):
+    """Regression tests against the exact child env Workspace.env() emits."""
+
+    def split_fixture(self, *, shared: bool = False):
+        user = self.make_user_plane()
+        ws = self.make_ws(shared=shared)
+        for path in (user.memory, user.rules, ws.memory, ws.rules):
+            path.mkdir(parents=True, exist_ok=True)
+        (user.memory / "USER.md").write_text("# User\nuser-plane-canary", encoding="utf-8")
+        (ws.memory / "notes").mkdir(parents=True, exist_ok=True)
+        (ws.memory / "notes" / "room.md").write_text("workspace-plane-canary", encoding="utf-8")
+        (user.rules / "HARD.md").write_text("- user-rule-canary\n- shared-rule-canary\n", encoding="utf-8")
+        (ws.rules / "HARD.md").write_text("- workspace-rule-canary\n- shared-rule-canary\n", encoding="utf-8")
+        return user, ws
+
+    def test_solo_turn_env_memory_exports_do_not_disable_user_plane(self):
+        from agents_memory.rules import load_rules
+
+        user, ws = self.split_fixture()
+        turn_env = ws.env(base={}, role="turn")
+        self.assertEqual(turn_env["AGENTS_MEMORY_DIR"], str(ws.memory))
+        self.assertEqual(turn_env["AGENTS_MEMORY_PATH"], str(ws.memory))
+        self.assertEqual(turn_env["AGENTS_RULES_DIR"], str(ws.rules))
+        self.assertEqual(turn_env["AGENTS_SKILLS_DIR"], str(ws.skills))
+        self.assertEqual(turn_env["AGENTS_USER"], user.id)
+        self.assertEqual(turn_env["AGENTS_USER_DIR"], str(user.dir))
+
+        with self.applied_env(turn_env):
+            ms = memory_store()
+            self.assertIsNotNone(ms.user_plane)
+            self.assertEqual(ms.user_plane.dir, user.dir)
+            self.assertTrue(ms.has_split_user_plane)
+            self.assertEqual(ms.workspace_memory, ws.memory)
+            self.assertEqual(ms.user_memory, user.memory)
+
+            hits = search_memory("canary")
+            texts = [h["text"] for h in hits]
+            self.assertTrue(any("user-plane-canary" in t for t in texts))
+            self.assertTrue(any("workspace-plane-canary" in t for t in texts))
+            user_hits = search_memory("user-plane-canary", scope="user")
+            self.assertTrue(user_hits)
+
+            rules = load_rules()
+            self.assertIn("user-rule-canary", rules)
+            self.assertIn("workspace-rule-canary", rules)
+            self.assertEqual(rules.count("shared-rule-canary"), 1)
+
+    def test_shared_turn_env_memory_exports_still_block_user_plane(self):
+        from agents_memory.rules import load_rules
+
+        user, ws = self.split_fixture(shared=True)
+        turn_env = ws.env(base={}, role="turn")
+        self.assertEqual(turn_env["AGENTS_MEMORY_DIR"], str(ws.memory))
+        self.assertEqual(turn_env["AGENTS_MEMORY_PATH"], str(ws.memory))
+        self.assertNotIn("AGENTS_USER", turn_env)
+        self.assertNotIn("AGENTS_USER_DIR", turn_env)
+
+        with self.applied_env(turn_env):
+            ms = memory_store()
+            self.assertTrue(ms.is_shared_workspace)
+            self.assertIsNone(ms.user_plane)
+            self.assertFalse(ms.has_split_user_plane)
+
+            hits = search_memory("canary")
+            texts = [h["text"] for h in hits]
+            self.assertTrue(any("workspace-plane-canary" in t for t in texts))
+            self.assertFalse(any("user-plane-canary" in t for t in texts))
+            with self.assertRaises(PermissionError):
+                search_memory("user-plane-canary", scope="user")
+
+            rules = load_rules()
+            self.assertIn("workspace-rule-canary", rules)
+            self.assertNotIn("user-rule-canary", rules)
+
+    def test_container_turn_env_memory_exports_do_not_inherit_owner_plane(self):
+        from agents_memory.rules import load_rules
+
+        user, ws = self.split_fixture()
+        container_env = ws.env(base={}, role="container")
+        self.assertEqual(container_env["AGENTS_MEMORY_DIR"], str(ws.memory))
+        self.assertEqual(container_env["AGENTS_MEMORY_PATH"], str(ws.memory))
+        self.assertNotIn("AGENTS_USER", container_env)
+        self.assertNotIn("AGENTS_USER_DIR", container_env)
+
+        with self.applied_env(container_env):
+            ms = memory_store()
+            self.assertIsNone(ms.user_plane)
+            self.assertFalse(ms.has_split_user_plane)
+            hits = search_memory("canary")
+            texts = [h["text"] for h in hits]
+            self.assertTrue(any("workspace-plane-canary" in t for t in texts))
+            self.assertFalse(any("user-plane-canary" in t for t in texts))
+            rules = load_rules()
+            self.assertIn("workspace-rule-canary", rules)
+            self.assertNotIn("user-rule-canary", rules)
+
+    def test_unmigrated_turn_env_memory_exports_keep_legacy_plane(self):
+        from agents_memory.rules import load_rules
+
+        ws = self.make_ws()
+        (ws.memory).mkdir(parents=True, exist_ok=True)
+        (ws.rules).mkdir(parents=True, exist_ok=True)
+        (ws.memory / "USER.md").write_text("# User\nlegacy-plane-canary", encoding="utf-8")
+        (ws.rules / "HARD.md").write_text("- legacy-rule-canary\n", encoding="utf-8")
+        turn_env = ws.env(base={}, role="turn")
+        self.assertEqual(turn_env["AGENTS_MEMORY_DIR"], str(ws.memory))
+        self.assertEqual(turn_env["AGENTS_MEMORY_PATH"], str(ws.memory))
+        self.assertNotIn("AGENTS_USER", turn_env)
+        self.assertNotIn("AGENTS_USER_DIR", turn_env)
+
+        with self.applied_env(turn_env):
+            ms = memory_store()
+            self.assertIsNone(ms.user_plane)
+            self.assertFalse(ms.has_split_user_plane)
+            self.assertEqual(ms.memory, ws.memory)
+            self.assertEqual(ms.user_memory, ws.memory)
+            hits = search_memory("legacy-plane-canary")
+            self.assertTrue(hits)
+            self.assertEqual(load_rules(), ["legacy-rule-canary"])
 
 
 class TestSharedWorkspaceGate(UserPlaneCase):

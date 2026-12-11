@@ -85,10 +85,12 @@ mcp.add_tool = _add_tool  # type: ignore[method-assign]
 
 @mcp.tool()
 def search_memory(query: str, project: str = "", scope: str = "") -> str:
-    """Search typed markdown. Empty project= is the user store only (~/.agents/memory).
+    """Search typed markdown. Empty project= searches memory planes, not repo clones.
 
-    scope=workspace|user restricts the plane on split user-plane hosts
-    (default unions workspace + user memory, workspace hits first).
+    scope: "workspace" is project/room memory; "user" is personal durable
+    preferences/facts about the human. User-less/shared turns have no
+    accessible user plane. Default "" unions workspace+user on split solo
+    hosts (workspace hits first), or searches the legacy user store.
 
     Pass project=<slug> for that clone plus the user store. project=* searches every
     registered clone. Exact substring first (max two hits per file, hash ids), then
@@ -125,6 +127,9 @@ def add_memory(
     kind=fact|concept|entity|workflow|project|note|scratch|research|plans|tasks|roadmap|waves|decision|proposed|implemented|rejected|staging
     plus name= (file stem). collection= for notes/ or a note class
     (feature, bug-fix, simplification, architecture, process, testing).
+    scope: "workspace" is project/room memory (the default inside agent turns);
+    "user" is personal durable preferences/facts about the human across workspaces.
+    In user-less/shared turns there is no accessible user plane; do not write personal memory there.
     Sequential 001-topic.md: plans, tasks, waves, roadmap, decisions, lifecycle notes.
     kind=research is topical (input). project= alone writes <repo>/.agents/memory/facts.md (direct fact).
     Do not dump transcripts, emails, phones, tokens, or one-shot how-tos.

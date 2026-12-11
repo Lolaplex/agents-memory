@@ -125,17 +125,20 @@ def _current_workspace(workspace: "Workspace | None" = None):
 def _resolve_user_plane(ws):
     """The initialized user plane for ``ws``, or ``None``.
 
-    Zero-exception privacy gates: explicit memory-path overrides and shared
-    workspaces never resolve a user plane. Unmigrated hosts (no
-    ``<host>/users/<uid>/user.json``) resolve to ``None`` so every caller
-    falls back to the legacy workspace memory unchanged.
+    ``AGENTS_MEMORY_DIR``/``AGENTS_MEMORY_PATH`` scope the workspace memory
+    root; they are not user-plane privacy signals and never suppress user-plane
+    resolution by themselves. Shared workspaces never resolve a user plane.
+    Inside a workspace turn the user plane must be named by
+    ``AGENTS_USER``/``AGENTS_USER_DIR``; the host-owner fallback is reserved
+    for standalone IDE/CLI use so user-less (for example container) envs do
+    not inherit private memory merely because the host is visible. Unmigrated
+    hosts (no ``<host>/users/<uid>/user.json``) resolve to ``None`` so every
+    caller falls back to the legacy workspace memory unchanged.
     """
-    if _explicit_memory_path():
-        return None
     # A patched/mutated module path attr (USER_MEMORY, AGENTS_RULES, ...) is
-    # a test/debug override of the same class as AGENTS_MEMORY_DIR: it wins
-    # over the user plane, so legacy patch-based harnesses never observe a
-    # plane they did not set up.
+    # an explicit test/debug storage-root override: it wins over the user
+    # plane, so legacy patch-based harnesses never observe a plane they did
+    # not set up.
     module_dict = sys.modules[__name__].__dict__
     if any(
         name in module_dict
@@ -184,6 +187,11 @@ def _resolve_user_plane(ws):
                 return host.resolve_user(raw_user, create=False)
             except (ValueError, Exception):
                 return None
+        if _agent_turn():
+            # Workspace.env() omits AGENTS_USER/AGENTS_USER_DIR in user-less
+            # roles (notably containers). Do not smuggle the host owner into
+            # such a turn through the standalone fallback.
+            return None
         if not callable(getattr(host, "owner_user_id", None)):
             return None
         uid = host.owner_user_id(create=False)

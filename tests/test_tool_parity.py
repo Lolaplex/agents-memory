@@ -29,6 +29,13 @@ class TestToolParity(unittest.TestCase):
         entry = mcp_entry()
         self.assertEqual(entry["args"], ["-m", "agents_memory.mcp_server"])
 
+    def test_scope_guidance_teaches_user_vs_workspace(self):
+        for fn in (mcp_server.add_memory, mcp_server.search_memory):
+            doc = (fn.__doc__ or "").lower()
+            self.assertIn('scope: "workspace" is project/room memory', doc)
+            self.assertIn('"user" is personal durable', doc)
+        self.assertIn("default inside agent turns", (mcp_server.add_memory.__doc__ or "").lower())
+
 
 if __name__ == "__main__":
     unittest.main()

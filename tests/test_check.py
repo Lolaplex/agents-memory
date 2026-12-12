@@ -115,6 +115,23 @@ class CheckRunnerTests(unittest.TestCase):
         self.assertTrue(near["ok"])
         self.assertEqual(near["check"], "near-duplicate-slugs")
 
+    def test_projection_copies_are_not_linted(self):
+        """Generated sync copies under memory/projection/ are machine
+        replicas, not authored notes — they must not trip hygiene checks."""
+        (self.user / "concepts" / "note.md").write_text(
+            "# Note\n\nLong enough body for stub check to pass here.\n",
+            encoding="utf-8",
+        )
+        proj = self.user / "projection" / "concepts"
+        proj.mkdir(parents=True)
+        # A stub-length generated copy: pure noise if linted as a note.
+        (proj / "note.md").write_text(
+            "<!-- generated from store.db -->\n\n# N\n",
+            encoding="utf-8",
+        )
+        stubs = check.check_stubs()
+        self.assertTrue(stubs["ok"], f"projection copy linted: {stubs['files']}")
+
     def test_run_all_json_ids(self):
         (self.user / "concepts" / "note.md").write_text(
             "# Note\n\nLong enough body for stub check to pass here.\n",

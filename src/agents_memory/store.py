@@ -296,7 +296,13 @@ class MemoryStore:
 
     @property
     def index_dir(self) -> Path:
-        return self.ws.memory / ".index"
+        # The index is a derived cache of the memory tree it scans, so it
+        # lives in the same plane: user-plane memory on split hosts keeps its
+        # index inside the private user plane — never in the workspace tree,
+        # which syncs/shares. Unsplit and shared hosts (no user plane) keep
+        # the legacy <ws>/memory location, and shared workspaces therefore
+        # never build a user index at all.
+        return self.memory / ".index"
 
     @property
     def fts_db(self) -> Path:
@@ -2930,6 +2936,23 @@ def _scoped_search_files(ms: MemoryStore, scope: str, token: str) -> List[Path]:
     return out
 
 
+def canonical_entity_key(fid: str) -> str:
+    """Canonical dedupe key for one memory file id.
+
+    klanker sync materializes replicated memory as generated copies under
+    ``memory/projection/<rel>`` (marker ``<!-- generated from store.db -->``).
+    A copy and its source file are one logical entity: fold
+    ``<plane>/projection/<rel>`` onto ``<plane>/<rel>`` so search surfaces one
+    hit per entity, never two. Projection copies only exist directly under a
+    user/workspace memory root — project/rules ids never rewrite.
+    """
+    for prefix in ("user/", "workspace/"):
+        stem = prefix + "projection/"
+        if fid.startswith(stem):
+            return prefix + fid[len(stem) :]
+    return fid
+
+
 def search_memory(
     query: str, project: str = "", limit: int = 20, scope: str = ""
 ) -> List[dict]:
@@ -2950,10 +2973,14 @@ def search_memory(
     q = query.lower().strip()
     token = resolve_search_project(project)
     files = _scoped_search_files(ms, scope, token)
+    # Source files scan before generated projection copies (stable sort): when
+    # both representations of one entity match, the source hit must win the
+    # merge regardless of filename ordering noise.
+    scan: List[Tuple[str, Path]] = [(file_id(p), p) for p in files]
+    scan.sort(key=lambda t: canonical_entity_key(t[0]) != t[0])
     exact: List[dict[str, Any]] = []
     per_file: dict[str, int] = {}
-    for path in files:
-        ident = file_id(path)
+    for ident, path in scan:
         n = 0
         for i, line in enumerate(_read_cached_lines(path), 1):
             if not q or q not in line.lower():
@@ -2967,17 +2994,21 @@ def search_memory(
 
     first_by_file: List[dict[str, Any]] = []
     extra_exact: List[dict[str, Any]] = []
-    seen_first: set[str] = set()
+    canon_owner: dict[str, str] = {}
     for hit in exact:
         fid = str(hit["file"])
-        if fid in seen_first:
+        canon = canonical_entity_key(fid)
+        owner = canon_owner.get(canon)
+        if owner is None:
+            canon_owner[canon] = fid
+            first_by_file.append(hit)
+        elif owner == fid:
             extra_exact.append(hit)
-            continue
-        seen_first.add(fid)
-        first_by_file.append(hit)
+        # else: projection/source duplicate of an entity already represented —
+        # same logical note, dropped entirely instead of demoted to extras.
 
     hits: List[dict[str, Any]] = list(first_by_file)
-    seen_files = set(seen_first)
+    seen_files = set(canon_owner)
 
     idx = _attr("USER_MEMORY") / ".index" / "fts.sqlite"
     if scope in ("", "user", "all") and idx.is_file() and len(hits) < limit:
@@ -2985,17 +3016,38 @@ def search_memory(
             from .index import search_hybrid
 
             ranked = search_hybrid(query, project=token, limit=limit, db_path=idx)
+            deferred: dict[str, dict[str, Any]] = {}
             for h in ranked:
                 if len(hits) >= limit:
                     break
                 fid = str(h.get("id") or "").strip()
-                if not fid or fid in seen_files:
+                if not fid:
+                    continue
+                canon = canonical_entity_key(fid)
+                if canon in seen_files:
+                    continue
+                if canon != fid:
+                    # Projection copy: hold back — its source doc may still
+                    # rank below and must win. Deferred copies whose source
+                    # never surfaces are projection-only entities (or the
+                    # source file is gone) and fill in after the source pass.
+                    if canon not in deferred:
+                        mapped = _fts_file_hit(fid, query)
+                        if mapped is not None:
+                            deferred[canon] = mapped
                     continue
                 mapped = _fts_file_hit(fid, query)
                 if mapped is None:
                     continue
                 hits.append(mapped)
-                seen_files.add(fid)
+                seen_files.add(canon)
+            for canon, mapped in deferred.items():
+                if len(hits) >= limit:
+                    break
+                if canon in seen_files:
+                    continue
+                hits.append(mapped)
+                seen_files.add(canon)
         except Exception:
             pass
 

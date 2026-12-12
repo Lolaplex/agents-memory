@@ -292,6 +292,32 @@ class TestSoloTurnRouting(UserPlaneCase):
         # user rules first, workspace appended
         self.assertLess(rules.index("user-rule-one"), rules.index("ws-rule-one"))
 
+    def test_split_host_user_index_lives_in_user_plane(self):
+        """rebuild_index scans user-plane memory, so the index it writes must
+        live in the same private plane — and search_memory must find it there."""
+        import agents_memory.index as index_mod
+
+        user, ws = self.setup_solo()
+        (user.memory / "notes").mkdir(parents=True, exist_ok=True)
+        (user.memory / "notes" / "planefts.md").write_text(
+            "# Plane FTS\n\nxyzzy-alpha line one\nbeta-wotsit line two\n",
+            encoding="utf-8",
+        )
+        res = index_mod.rebuild_index()
+        ms = memory_store()
+        self.assertEqual(ms.index_dir, user.memory / ".index")
+        self.assertEqual(Path(res["db_path"]), ms.index_dir / "fts.sqlite")
+        self.assertTrue((user.memory / ".index" / "fts.sqlite").is_file())
+        self.assertFalse(
+            (ws.memory / ".index").exists(),
+            "the user memory index must never land in the workspace tree",
+        )
+        # No single line carries both terms: exact scan misses, so this hit
+        # can only surface through the FTS lane reading the user-plane index.
+        hits = search_memory("xyzzy-alpha beta-wotsit")
+        files = [str(h["file"]) for h in hits]
+        self.assertIn("user/notes/planefts.md", files)
+
 
 class TestWorkspaceEnvContract(UserPlaneCase):
     """Regression tests against the exact child env Workspace.env() emits."""
@@ -478,6 +504,33 @@ class TestSharedWorkspaceGate(UserPlaneCase):
         rules = load_rules()
         self.assertIn("shared-ws-rule", rules)
         self.assertNotIn("private-user-rule", rules)
+
+    def test_shared_workspace_never_builds_user_index(self):
+        """No user plane resolves on shared workspaces: the index must stay
+        in the workspace tree and never contain user-plane content."""
+        import sqlite3
+
+        import agents_memory.index as index_mod
+
+        user, ws = self.setup_shared()
+        index_mod.rebuild_index()
+        ms = memory_store()
+        self.assertEqual(ms.index_dir, ws.memory / ".index")
+        db = ws.memory / ".index" / "fts.sqlite"
+        self.assertTrue(db.is_file())
+        self.assertFalse(
+            (user.memory / ".index").exists(),
+            "shared workspaces must never write an index into the user plane",
+        )
+        conn = sqlite3.connect(str(db))
+        try:
+            rows = list(conn.execute("SELECT id, content FROM documents"))
+        finally:
+            conn.close()
+        self.assertTrue(rows, "workspace memory docs should still be indexed")
+        blob = "\n".join(r[1] for r in rows)
+        self.assertNotIn("secret-user-fact", blob)
+        self.assertFalse(any(r[0] == "user/USER.md" for r in rows))
 
 
 if __name__ == "__main__":

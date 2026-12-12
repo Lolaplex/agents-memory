@@ -83,6 +83,17 @@ class MCPServerTests(unittest.TestCase):
         no_res = mcp_server.search_memory("nonexistent_term_xyz")
         self.assertIn("No local memories for 'nonexistent_term_xyz'", no_res)
 
+    def test_search_memory_limit_is_caller_controlled(self):
+        notes = self.user / "notes"
+        notes.mkdir(parents=True)
+        for i in range(3):
+            (notes / f"n{i}.md").write_text(
+                f"# N{i}\n\n- limited-search-canary\n", encoding="utf-8"
+            )
+        store.clear_memory_cache()
+        res = mcp_server.search_memory("limited-search-canary", limit=2)
+        self.assertIn("Found 2 hits:", res)
+
     def test_add_memory_missing_kind_error(self):
         res = mcp_server.add_memory("dangling fact without kind or project")
         self.assertIn("Error saving memory:", res)

@@ -245,6 +245,28 @@ class TestSoloTurnRouting(UserPlaneCase):
         self.assertTrue(any("workspace-fact" in t for t in texts))
         self.assertTrue(any("user-plane-fact" in t for t in texts))
 
+    def test_workspace_plane_indexed_without_user_plane_leak(self):
+        user, ws = self.setup_solo()
+        (ws.memory / "notes" / "wsnote.md").write_text(
+            "# Workspace note\n\nwsalpha-split-token first line\nwsbeta-split-token later line\n",
+            encoding="utf-8",
+        )
+        store_mod.clear_memory_cache()
+        hits = search_memory(
+            "wsalpha-split-token wsbeta-split-token", scope="workspace"
+        )
+        ws_files = [str(h["file"]) for h in hits]
+        self.assertIn("workspace/notes/wsnote.md", ws_files)
+        self.assertTrue((user.memory / ".index" / "fts.sqlite").is_file())
+
+        user_hits = search_memory(
+            "wsalpha-split-token wsbeta-split-token", scope="user"
+        )
+        self.assertFalse(
+            any(str(h["file"]).startswith("workspace/") for h in user_hits),
+            "workspace FTS rows must never surface in user-scoped search",
+        )
+
     def test_workspace_scope_never_pulls_user_fts_hits(self):
         user, ws = self.setup_solo()
         idx_dir = user.memory / ".index"
@@ -254,8 +276,8 @@ class TestSoloTurnRouting(UserPlaneCase):
 
         calls: list = []
 
-        def fake_hybrid(query, project="", limit=20, db_path=None):
-            calls.append(query)
+        def fake_hybrid(query, project="", limit=20, db_path=None, scope=""):
+            calls.append((query, scope))
             return [{"id": "user/USER.md"}]
 
         # no module-attr patch: USER_MEMORY already resolves to the user
@@ -264,12 +286,11 @@ class TestSoloTurnRouting(UserPlaneCase):
         with patch.object(index_mod, "search_hybrid", fake_hybrid):
             ws_hits = search_memory("fact", scope="workspace")
             self.assertTrue(all("user-plane-fact" not in h["text"] for h in ws_hits))
-            self.assertEqual(calls, [], "FTS fill must be skipped for scope=workspace")
             proj_hits = search_memory("fact", scope="project")
             self.assertTrue(all("user-plane-fact" not in h["text"] for h in proj_hits))
-            self.assertEqual(calls, [], "FTS fill must be skipped for scope=project")
             search_memory("fact", scope="user")
-            self.assertTrue(calls, "FTS fill must run for scope=user")
+            scopes = [scope for _query, scope in calls]
+            self.assertEqual(scopes, ["workspace", "project", "user"])
 
     def test_add_memory_defaults_to_workspace_in_turn(self):
         user, ws = self.setup_solo()
@@ -319,9 +340,11 @@ class TestSoloTurnRouting(UserPlaneCase):
         # user rules first, workspace appended
         self.assertLess(rules.index("user-rule-one"), rules.index("ws-rule-one"))
 
-    def test_split_host_user_index_lives_in_user_plane(self):
-        """rebuild_index scans user-plane memory, so the index it writes must
-        live in the same private plane — and search_memory must find it there."""
+    def test_split_host_indexes_live_in_their_planes(self):
+        """Each split plane has its own index, and search merges them without
+        copying private user content into the workspace tree."""
+        import sqlite3
+
         import agents_memory.index as index_mod
 
         user, ws = self.setup_solo()
@@ -330,20 +353,45 @@ class TestSoloTurnRouting(UserPlaneCase):
             "# Plane FTS\n\nxyzzy-alpha line one\nbeta-wotsit line two\n",
             encoding="utf-8",
         )
+        (ws.memory / "notes" / "wsfts.md").write_text(
+            "# Workspace FTS\n\nwsxyzzy-alpha line one\nwsbeta-wotsit line two\n",
+            encoding="utf-8",
+        )
         res = index_mod.rebuild_index()
         ms = memory_store()
         self.assertEqual(ms.index_dir, user.memory / ".index")
         self.assertEqual(Path(res["db_path"]), ms.index_dir / "fts.sqlite")
-        self.assertTrue((user.memory / ".index" / "fts.sqlite").is_file())
-        self.assertFalse(
-            (ws.memory / ".index").exists(),
-            "the user memory index must never land in the workspace tree",
+        user_db = user.memory / ".index" / "fts.sqlite"
+        ws_db = ws.memory / ".index" / "fts.sqlite"
+        self.assertTrue(user_db.is_file())
+        self.assertTrue(ws_db.is_file())
+
+        conn = sqlite3.connect(str(user_db))
+        try:
+            user_rows = list(conn.execute("SELECT id, content FROM documents"))
+        finally:
+            conn.close()
+        conn = sqlite3.connect(str(ws_db))
+        try:
+            ws_rows = list(conn.execute("SELECT id, content FROM documents"))
+        finally:
+            conn.close()
+        self.assertTrue(user_rows)
+        self.assertTrue(ws_rows)
+        self.assertTrue(all(r[0].startswith(("user/", "project/")) for r in user_rows))
+        self.assertTrue(all(r[0].startswith("workspace/") for r in ws_rows))
+        self.assertNotIn(
+            "user-plane-fact",
+            "\n".join(r[1] for r in ws_rows),
+            "private user memory must never be copied into the workspace index",
         )
-        # No single line carries both terms: exact scan misses, so this hit
-        # can only surface through the FTS lane reading the user-plane index.
+
+        # No single line carries either pair of terms: exact scan misses, so
+        # these hits can only surface through the two plane-local FTS lanes.
         hits = search_memory("xyzzy-alpha beta-wotsit")
-        files = [str(h["file"]) for h in hits]
-        self.assertIn("user/notes/planefts.md", files)
+        self.assertIn("user/notes/planefts.md", [str(h["file"]) for h in hits])
+        ws_hits = search_memory("wsxyzzy-alpha wsbeta-wotsit")
+        self.assertIn("workspace/notes/wsfts.md", [str(h["file"]) for h in ws_hits])
 
 
 class TestWorkspaceEnvContract(UserPlaneCase):

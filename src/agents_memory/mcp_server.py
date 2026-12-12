@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import functools
 import json
+import re
 import sys
 try:
     # Zero-dep stdlib shim (wave-24): preferred when agents-workspace>=0.3 is present.
@@ -84,7 +85,7 @@ mcp.add_tool = _add_tool  # type: ignore[method-assign]
 
 
 @mcp.tool()
-def search_memory(query: str, project: str = "", scope: str = "") -> str:
+def search_memory(query: str, project: str = "", scope: str = "", limit: int = 20) -> str:
     """Search typed markdown. Empty project= searches memory planes, not repo clones.
 
     scope: "workspace" is project/room memory; "user" is personal durable
@@ -94,16 +95,19 @@ def search_memory(query: str, project: str = "", scope: str = "") -> str:
 
     Pass project=<slug> for that clone plus the user store. project=* searches every
     registered clone. Exact substring first (max two hits per file, hash ids), then
-    ranked FTS5 fill so one noisy file does not hide another. Repo architecture:
-    get_project_memories(slug) or pass project=. Does not search product chat/jsonl.
+    ranked FTS5 fill so one noisy file does not hide another. ``limit`` caps the
+    returned hits (default 20). Repo architecture: get_project_memories(slug) or
+    pass project=. Does not search product chat/jsonl.
     """
     try:
-        hits = store_search(query, project=project, scope=scope)
+        hits = store_search(query, project=project, scope=scope, limit=limit)
         if not hits:
             return f"No local memories for '{query}'" + (f" in {project}" if project else "")
         lines = [f"Found {len(hits)} hits:"]
         for h in hits:
-            lines.append(f"- [{h['id']}] {h['text']}")
+            display = str(h.get("snippet") or h["text"])
+            display = re.sub(r"</?b>", "", display)
+            lines.append(f"- [{h['id']}] {display}")
         return "\n".join(lines)
     except Exception as e:
         return f"Error searching local memory: {e}"
@@ -267,13 +271,14 @@ def distill_batch(items_json: str) -> str:
 
 
 @mcp.tool()
-def get_project_memories(project: str) -> str:
-    """Return the project link plus in-tree `.agents/memory` markdown.
-    
+def get_project_memories(project: str, max_tokens: int = 6000) -> str:
+    """Return the project link plus in-tree `.agents/memory` markdown, bounded by an approximate token budget.
+
+    Whole file sections that do not fit are omitted and reported, never cut in half.
     CALL PROACTIVELY when starting work in a repository to load its architecture, facts, ADRs, and tasks.
     """
     try:
-        return store_get_project(project)
+        return store_get_project(project, max_tokens=max_tokens)
     except Exception as e:
         return f"Error fetching project memories: {e}"
 

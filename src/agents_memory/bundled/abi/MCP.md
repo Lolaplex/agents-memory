@@ -6,14 +6,16 @@ Version: see [`VERSION`](VERSION).
 
 ## Tools
 
-### `search_memory(query, project="")`
+### `search_memory(query, project="", scope="", limit=20)`
 
-Search local markdown. **Default (`project` omitted) is the user store only** (`<ws>/memory`). An unqualified search must not leak every registered clone.
+Search local markdown. **Default (`project` omitted) searches memory planes, not every registered clone**: the legacy user store on unsplit hosts, or workspace+user memory on split solo hosts. An unqualified search must not leak every registered clone.
 
-- `project=<slug>` — that clone's `<repo>/.agents/memory/` plus the user store.
-- `project=*` (or `all`) — every registered clone plus the user store.
+- `project=<slug>` — that clone's `<repo>/.agents/memory/` plus the selected memory plane(s).
+- `project=*` (or `all`) — every registered clone plus the selected memory plane(s).
+- `scope=workspace|user|project|all` — restrict the memory plane; shared workspaces have no accessible user plane.
+- `limit` — maximum hits, default 20.
 
-Exact substring first (at most two hits per file) with stable hash-anchored IDs (`<rel_path>:<line>#<hash8>`, e.g. `user/notes/programming/chat-stores.md:3#a1b2c3d4`), then ranked FTS5 fill from other files so one noisy exact file does not hide another. Repo architecture: `get_project_memories(slug)` or pass `project=`. Does **not** search product chat/jsonl graves — use `chats-index.md` for paths to bodies on disk.
+Exact substring first (at most two hits per file) with stable hash-anchored IDs (`<rel_path>:<line>#<hash8>`, e.g. `user/notes/programming/chat-stores.md:3#a1b2c3d4`), then ranked FTS5 fill from other files so one noisy exact file does not hide another. The FTS index builds on demand when missing or stale. Ranked hits carry snippet/rank/mtime metadata in Python; MCP renders the snippet when present. If `<memory>/stores.json` configures extra stores, unscoped search fuses them by reciprocal rank fusion; plane/project-scoped searches stay memory-only. Repo architecture: `get_project_memories(slug)` or pass `project=`. Does **not** search product chat/jsonl graves — use `chats-index.md` for paths to bodies on disk.
 Appends staging overflow notice if staging depth >= threshold.
 
 ### `add_memory(fact_or_message, kind="", name="", project="", collection="")`
@@ -75,9 +77,9 @@ Returns `{ promoted, discarded, remaining_staging_count, errors }`. Auto-syncs a
 
 Automatically triage staging inbox: discards obvious chat chatter/questions/noise and categorizes standard preferences/facts. Auto-syncs.
 
-### `get_project_memories(project)`
+### `get_project_memories(project, max_tokens=6000)`
 
-Return the project link README plus in-tree `.agents/memory` markdown for one slug.
+Return the project link README plus in-tree `.agents/memory` markdown for one slug, bounded by a dependency-free approximate token budget. Whole file sections that would cross the budget are omitted and named in an elision report; sections are never cut in half.
 
 ### `delete_memory(memory_id)`
 

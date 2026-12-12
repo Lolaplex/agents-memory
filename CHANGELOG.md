@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `--help-json` emits `cordis_expose: true` so agents-harness auto-mounts this package's commands as Cordis tools when no checked-in manifest exists (#32/#34).
+- Plane-complete build-on-demand FTS indexing: split hosts keep separate plane-local user/project and workspace indexes, merged only at query time; missing or stale derived indexes rebuild with one stderr build line.
+- MCP `search_memory` accepts `limit` (default 20), and FTS-backed hits carry snippet, rank, and stored mtime metadata.
+- `get_project_memories` accepts an approximate token budget (default 6000), omits oversize file sections whole, and reports the elided sections.
+- `scripts/retrieval_bench.py` provides a deterministic few-hundred-entry recall bench comparing the legacy cold-index exact scan with the live retrieval pipeline.
+- Configured non-memory stores in `<memory>/stores.json` are wired into unscoped `search_memory` through the stores/ reciprocal-rank-fusion seam; plane- and project-scoped searches remain memory-plane pure.
 
 ### Security
 - Memory writes replace secrets with `[redacted]` before disk and keep the surrounding text. Covered: common vendor token shapes, `Authorization` / `Proxy-Authorization` credentials, `key=value` secrets, URL userinfo, and PEM blocks that contain key material. Fixed-prefix tokens such as `ghp_` do not require a digit. Extra Python regexes come from `<memory>/redact.json` (`extra_patterns`) or `AGENTS_MEMORY_REDACT_PATTERNS`. Patterns with nested or ambiguous quantifiers are rejected. Extra patterns run on the whole write, in chunks of 8192 characters that overlap by 200 characters so a match start near the edge is still seen. That overlap is not a match-length cap. A match that reaches the end of a chunk is matched again at that start on the full text, and the whole span is replaced once. If a chunk scan or re-match times out, redaction fails closed through EOF so secrets in later windows cannot leak. When the `regex` module is installed, each chunk and that re-match also have a short match timeout. The same pass runs for the library, CLI, and MCP write tools. Redaction is used instead of rejecting the write so a fact that accidentally includes a secret is still stored. `secrets_redacted` is on the receipt object only; the receipt JSON schema is unchanged. Sync is unchanged.
@@ -17,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AGENTS_MEMORY_REDACT_PATTERNS` accepts only a JSON array of strings (the same shape as `AGENTS_TRACE_REDACT_EXTRA`). A line list, or a string split on `;;`, is no longer applied. That value is ignored, and one stderr notice is printed. The notice does not include the pattern text.
 
 ### Changed
+- Search batch file-id resolution now resolves plane and project roots once per query instead of once per markdown file.
 - Dropped the deprecated `store.AGENTS_HOME` import-time alias (`ws.dir` stays reachable via `store.HOME`); tombstones resolve through `memory_store().home`.
 
 ### Changed
@@ -34,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `add_memory` and `write_memory_file` (Python, MCP, and CLI) return a verified write receipt after reading the persisted file back: stable id and path, SHA-256 of the raw bytes, byte count, and a UTC timestamp. The Python value is still the memory id string. MCP and CLI keep the `Saved to` / `Saved and synced` / `Wrote` line and add the receipt JSON.
 
 ### Fixed
+- Cold or stale FTS indexes no longer reduce `search_memory` to exact one-line substring matching: the ranked lane is rebuilt on demand, exact-only fallback after an index failure is reported on stderr instead of silent, and ranked rows are plane-gated before resolution.
+- FTS tie ranks use stored file mtime as a recency tie-break, and computed FTS snippets are propagated instead of discarded.
 - A corrupt `~/.agents/memory/active_skills.json` is no longer overwritten with an empty config. `load_active_skills_config()` leaves the file untouched, returns the in-memory default, and prints one stderr warning with the path and parse error. `skills enable` and `skills disable` refuse to update a corrupt file until it is fixed or deleted.
 - A memory add, overwrite, append, line delete, or staging removal that does not leave the full text on disk raises `MemoryWriteVerificationError`. MCP and CLI report that as an error and do not print a success line.
 

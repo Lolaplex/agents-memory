@@ -2887,7 +2887,7 @@ def iter_memory_files(project: str = "") -> List[Path]:
         chunks = []
     chunks.extend(iter_user_memory_files())
     for path in chunks:
-        key = str(path.resolve()).lower()
+        key = os.path.normcase(os.path.abspath(path))
         if key in seen:
             continue
         seen.add(key)
@@ -2948,8 +2948,12 @@ def _index_upsert(path: Path) -> None:
         from . import index as _idx
 
         _idx.upsert_document(path)
-    except Exception:
-        pass
+    except Exception as exc:
+        print(
+            "agents-memory: FTS index update failed; next search will rebuild "
+            f"({type(exc).__name__}: {exc})",
+            file=sys.stderr,
+        )
 
 
 def _index_remove(doc_id: str) -> None:
@@ -2958,8 +2962,12 @@ def _index_remove(doc_id: str) -> None:
         from . import index as _idx
 
         _idx.remove_document(doc_id)
-    except Exception:
-        pass
+    except Exception as exc:
+        print(
+            "agents-memory: FTS index removal failed; next search will rebuild "
+            f"({type(exc).__name__}: {exc})",
+            file=sys.stderr,
+        )
 
 
 def _finish_store_write() -> None:
@@ -3023,7 +3031,7 @@ def _scoped_search_files(ms: MemoryStore, scope: str, token: str) -> List[Path]:
 
     def _add(paths: List[Path]) -> None:
         for path in paths:
-            key = str(path.resolve()).lower()
+            key = os.path.normcase(os.path.abspath(path))
             if key in seen:
                 continue
             seen.add(key)
@@ -3056,6 +3064,78 @@ def _scoped_search_files(ms: MemoryStore, scope: str, token: str) -> List[Path]:
     return out
 
 
+def _bulk_memory_file_ids(paths: List[Path], ms: MemoryStore) -> List[str]:
+    """file_id() for one search batch without re-resolving the workspace per file.
+
+    ``file_id`` is deliberately dynamic for correctness in multi-workspace
+    processes. Search already knows the batch's store, so resolving plane and
+    project roots once avoids hundreds of repeated workspace resolutions on
+    larger corpora. Fallback order is identical to ``file_id``.
+    """
+    lexical_user_root = Path(_attr("USER_MEMORY"))
+    try:
+        user_root = lexical_user_root.resolve()
+    except OSError:
+        user_root = lexical_user_root.absolute()
+    workspace_root: Path | None = None
+    if ms.has_split_user_plane:
+        try:
+            workspace_root = ms.workspace_memory.resolve()
+        except OSError:
+            workspace_root = ms.workspace_memory.absolute()
+    project_roots: List[Tuple[Path, str]] = []
+    lexical_project_roots: List[Tuple[Path, str]] = []
+    for proj in parse_projects():
+        if proj.path_obj.is_dir():
+            mem_root = proj.path_obj / ".agents" / "memory"
+            lexical_project_roots.append((mem_root, proj.slug))
+            try:
+                proot = mem_root.resolve()
+            except OSError:
+                proot = mem_root.absolute()
+            project_roots.append((proot, proj.slug))
+
+    def identify(path: Path) -> str:
+        # Search paths are normally yielded by rglob under the exact root object,
+        # so a lexical relative_to succeeds without a Windows realpath syscall.
+        # Resolved paths remain the fallback for symlinked/aliased roots.
+        if workspace_root is not None:
+            try:
+                return f"workspace/{path.relative_to(ms.workspace_memory).as_posix()}"
+            except ValueError:
+                pass
+        try:
+            return f"user/{path.relative_to(lexical_user_root).as_posix()}"
+        except ValueError:
+            pass
+        for mem_root, slug in lexical_project_roots:
+            try:
+                return f"project/{slug}/{path.relative_to(mem_root).as_posix()}"
+            except ValueError:
+                continue
+        try:
+            resolved = path.resolve()
+        except OSError:
+            resolved = path.absolute()
+        if workspace_root is not None:
+            try:
+                return f"workspace/{resolved.relative_to(workspace_root).as_posix()}"
+            except ValueError:
+                pass
+        try:
+            return f"user/{resolved.relative_to(user_root).as_posix()}"
+        except ValueError:
+            pass
+        for proot, slug in project_roots:
+            try:
+                return f"project/{slug}/{resolved.relative_to(proot).as_posix()}"
+            except ValueError:
+                continue
+        return file_id(path)
+
+    return [identify(p) for p in paths]
+
+
 def canonical_entity_key(fid: str) -> str:
     """Canonical dedupe key for one memory file id.
 
@@ -3073,8 +3153,71 @@ def canonical_entity_key(fid: str) -> str:
     return fid
 
 
+def _fts_doc_allowed(fid: str, scope: str, token: str) -> bool:
+    """Defense-in-depth plane gate for ranked rows before path resolution."""
+    head, _, rest = fid.partition("/")
+    is_project = head == "project"
+    slug = rest.partition("/")[0] if is_project else ""
+    project_allowed = is_project and (
+        token == SEARCH_ALL or not token or slug == token
+    )
+    if scope == "all":
+        return head in {"user", "workspace", "project"}
+    if scope == "project":
+        return project_allowed
+    allowed = False
+    if scope in ("", "user"):
+        allowed = allowed or head == "user"
+    if scope in ("", "workspace"):
+        allowed = allowed or head == "workspace"
+    if token:
+        allowed = allowed or (is_project and (token == SEARCH_ALL or slug == token))
+    return allowed
+
+
+def _merge_configured_store_hits(
+    query: str, memory_hits: List[dict[str, Any]], limit: int
+) -> List[dict[str, Any]]:
+    """RRF-fuse configured non-memory stores behind unscoped search_memory.
+
+    This is the deliberate wire-up for the stores/ seam: it activates only
+    when the user created ``<memory>/stores.json``. The built-in markdown store
+    is not re-searched here (it delegates back to search_memory); the native
+    hits above are its ranked lane.
+    """
+    mem_root = Path(_attr("USER_MEMORY"))
+    if not (mem_root / "stores.json").is_file():
+        return memory_hits
+    try:
+        from .stores.search import extra_store_rankings, rrf_merge
+
+        extra_rankings, rows = extra_store_rankings(query, limit=limit)
+    except Exception as exc:
+        print(
+            "agents-memory: configured store fan-out unavailable; using memory only "
+            f"({type(exc).__name__}: {exc})",
+            file=sys.stderr,
+        )
+        return memory_hits
+    for row in rows:
+        if "error" in row:
+            print(
+                f"agents-memory: store {row.get('store', '?')} refused fan-out: "
+                f"{row['error']}",
+                file=sys.stderr,
+            )
+    if not extra_rankings:
+        return memory_hits
+    rankings = [("memory", memory_hits)] + extra_rankings
+    return rrf_merge(rankings, limit=limit)
+
+
 def search_memory(
-    query: str, project: str = "", limit: int = 20, scope: str = ""
+    query: str,
+    project: str = "",
+    limit: int = 20,
+    scope: str = "",
+    include_stores: bool = True,
 ) -> List[dict]:
     """Exact substring first (capped per file), then FTS5 fill from other files.
 
@@ -3082,6 +3225,10 @@ def search_memory(
     hosts, legacy user store otherwise), ``"workspace"``, ``"user"`` or
     ``"project"``/``"all"``. Shared workspaces never touch the user plane —
     an explicit ``scope="user"`` there raises ``PermissionError``.
+
+    With the unscoped default only, stores configured in ``stores.json`` are
+    fused into the result through the stores/ RRF fan-out. Plane- or
+    project-scoped searches deliberately stay memory-plane pure.
     """
     scope = (scope or "").strip().lower()
     if scope not in _SEARCH_SCOPES:
@@ -3096,7 +3243,7 @@ def search_memory(
     # Source files scan before generated projection copies (stable sort): when
     # both representations of one entity match, the source hit must win the
     # merge regardless of filename ordering noise.
-    scan: List[Tuple[str, Path]] = [(file_id(p), p) for p in files]
+    scan: List[Tuple[str, Path]] = list(zip(_bulk_memory_file_ids(files, ms), files))
     scan.sort(key=lambda t: canonical_entity_key(t[0]) != t[0])
     exact: List[dict[str, Any]] = []
     per_file: dict[str, int] = {}
@@ -3130,52 +3277,77 @@ def search_memory(
     hits: List[dict[str, Any]] = list(first_by_file)
     seen_files = set(canon_owner)
 
-    idx = _attr("USER_MEMORY") / ".index" / "fts.sqlite"
-    if scope in ("", "user", "all") and idx.is_file() and len(hits) < limit:
-        try:
-            from .index import search_hybrid
+    # The ranked lane is unconditional: a cold or stale index is rebuilt on
+    # demand even when exact hits later saturate the result. Exact matches keep
+    # priority, but FTS is never allowed to be silently absent merely because
+    # nobody ran a separate index command first.
+    ranked: List[dict[str, Any]] = []
+    try:
+        from . import index as _idx
 
-            ranked = search_hybrid(query, project=token, limit=limit, db_path=idx)
-            deferred: dict[str, dict[str, Any]] = {}
-            for h in ranked:
-                if len(hits) >= limit:
-                    break
-                fid = str(h.get("id") or "").strip()
-                if not fid:
-                    continue
-                canon = canonical_entity_key(fid)
-                if canon in seen_files:
-                    continue
-                if canon != fid:
-                    # Projection copy: hold back — its source doc may still
-                    # rank below and must win. Deferred copies whose source
-                    # never surfaces are projection-only entities (or the
-                    # source file is gone) and fill in after the source pass.
-                    if canon not in deferred:
-                        mapped = _fts_file_hit(fid, query)
-                        if mapped is not None:
-                            deferred[canon] = mapped
-                    continue
-                mapped = _fts_file_hit(fid, query)
-                if mapped is None:
-                    continue
-                hits.append(mapped)
-                seen_files.add(canon)
-            for canon, mapped in deferred.items():
-                if len(hits) >= limit:
-                    break
-                if canon in seen_files:
-                    continue
-                hits.append(mapped)
-                seen_files.add(canon)
-        except Exception:
-            pass
+        ranked = _idx.search_hybrid(
+            query, project=token, limit=limit, scope=scope
+        )
+    except Exception as exc:
+        # Exact scan remains the degradation path, but the degradation is
+        # explicit in the process output instead of a bare except-pass.
+        print(
+            "agents-memory: FTS ranked lane unavailable; using exact scan only "
+            f"({type(exc).__name__}: {exc})",
+            file=sys.stderr,
+        )
+
+    def mapped_hit(fid: str, ranked_hit: dict[str, Any]) -> Optional[dict[str, Any]]:
+        mapped = _fts_file_hit(fid, query)
+        if mapped is None:
+            return None
+        for key in ("snippet", "rank", "mtime"):
+            if key in ranked_hit:
+                mapped[key] = ranked_hit[key]
+        return mapped
+
+    if len(hits) < limit:
+        deferred: dict[str, dict[str, Any]] = {}
+        for h in ranked:
+            if len(hits) >= limit:
+                break
+            fid = str(h.get("id") or "").strip()
+            if not fid or not _fts_doc_allowed(fid, scope, token):
+                continue
+            canon = canonical_entity_key(fid)
+            if canon in seen_files:
+                continue
+            if canon != fid:
+                # Projection copy: hold back — its source doc may still
+                # rank below and must win. Deferred copies whose source
+                # never surfaces are projection-only entities (or the
+                # source file is gone) and fill in after the source pass.
+                if canon not in deferred:
+                    mapped = mapped_hit(fid, h)
+                    if mapped is not None:
+                        deferred[canon] = mapped
+                continue
+            mapped = mapped_hit(fid, h)
+            if mapped is None:
+                continue
+            hits.append(mapped)
+            seen_files.add(canon)
+        for canon, mapped in deferred.items():
+            if len(hits) >= limit:
+                break
+            if canon in seen_files:
+                continue
+            hits.append(mapped)
+            seen_files.add(canon)
 
     if len(hits) < limit:
         for hit in extra_exact:
             if len(hits) >= limit:
                 break
             hits.append(hit)
+
+    if include_stores and scope == "" and not token:
+        hits = _merge_configured_store_hits(query, hits, limit)
 
     return hits[:limit]
 
@@ -3502,10 +3674,52 @@ def add_memory(
     return loc
 
 
-def get_project_memories(project: str) -> str:
+PROJECT_MEMORY_TOKEN_BUDGET = 6000
+_ELISION_RESERVE_TOKENS = 160
+
+
+def _estimated_tokens(text: str) -> int:
+    """Dependency-free approximate token count (chars/4 heuristic)."""
+    return max(1, (len(text) + 3) // 4)
+
+
+def _elision_report(elided: List[Tuple[str, int]]) -> str:
+    total = sum(cost for _name, cost in elided)
+    lines = [
+        "",
+        "## Elided memory sections",
+        "",
+        f"{len(elided)} complete section(s), approximately {total} tokens, were omitted to stay within the token budget:",
+    ]
+    for name, cost in elided:
+        lines.append(f"- {name} (~{cost} tokens)")
+    detailed = "\n".join(lines) + "\n"
+    if _estimated_tokens(detailed) <= _ELISION_RESERVE_TOKENS:
+        return detailed
+    shown = ", ".join(name for name, _cost in elided[:5])
+    more = "" if len(elided) <= 5 else f", and {len(elided) - 5} more"
+    return (
+        "\n## Elided memory sections\n\n"
+        f"{len(elided)} complete section(s), approximately {total} tokens, were omitted: "
+        f"{shown}{more}.\n"
+    )
+
+
+def get_project_memories(project: str, max_tokens: int = PROJECT_MEMORY_TOKEN_BUDGET) -> str:
+    """Return bounded project memory context without cutting a file section in half.
+
+    Each markdown file is one ``## <file-id>`` section. Sections that would cross
+    the approximate token budget are omitted whole and named in an elision report.
+    The estimator is chars/4 — deliberately dependency-free, not a tokenizer.
+    """
     p = projects_by_slug().get(project)
     if not p:
         return f"Unknown project '{project}'. See PROJECTS.md."
+    try:
+        budget = int(max_tokens)
+    except (TypeError, ValueError):
+        budget = PROJECT_MEMORY_TOKEN_BUDGET
+    budget = max(1, budget)
     header = (
         f"slug: {p.slug}\npath: {p.path}\nrole: {p.role}\n"
         f"stack: {p.stack}\nstatus: {p.status}\n"
@@ -3516,9 +3730,22 @@ def get_project_memories(project: str) -> str:
         files = [p.detail_path]
     if not files:
         return header + stub_project_md(p)
+
     parts = [header]
+    used = _estimated_tokens(header)
+    content_budget = max(1, budget - _ELISION_RESERVE_TOKENS)
+    elided: List[Tuple[str, int]] = []
     for path in files:
-        parts.append(f"## {file_id(path)}\n\n{_read(path).rstrip()}\n")
+        fid = file_id(path)
+        section = f"## {fid}\n\n{_read(path).rstrip()}\n"
+        cost = _estimated_tokens(section)
+        if used + cost <= content_budget:
+            parts.append(section)
+            used += cost
+        else:
+            elided.append((fid, cost))
+    if elided:
+        parts.append(_elision_report(elided))
     return "\n".join(parts)
 
 

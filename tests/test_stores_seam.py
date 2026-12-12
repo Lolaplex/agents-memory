@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from agents_memory import store as memory_store_mod
 from agents_memory.stores.repo_docs import RepoDocsStore
 from agents_memory.stores.registry import list_stores
 from agents_memory.stores.search import search_stores
@@ -106,6 +107,33 @@ class RegistryAndFanoutTests(unittest.TestCase):
         self.assertIn("rrf", out["hits"][0])
         rows = {r["store"]: r for r in out["stores"]}
         self.assertIn("r", rows)
+
+    def test_unscoped_search_memory_wires_configured_fanout(self):
+        repo = Path(self.tmp.name) / "r"
+        (repo / "docs" / "decisions").mkdir(parents=True)
+        (repo / "docs" / "decisions" / "001.md").write_text(
+            "the relay owns wire protocols\n", encoding="utf-8",
+        )
+        (self.mem / "PROJECTS.md").write_text("# Projects\n", encoding="utf-8")
+        (self.mem / "stores.json").write_text(
+            json.dumps({"stores": [{"name": "r", "kind": "repo-docs",
+                                    "path": str(repo)}]}),
+            encoding="utf-8",
+        )
+        patches = [
+            patch.object(memory_store_mod, "USER_MEMORY", self.mem),
+            patch.object(memory_store_mod, "PROJECTS_MD", self.mem / "PROJECTS.md"),
+            patch("agents_memory.stores.registry._mem_root", return_value=self.mem),
+        ]
+        for p in patches:
+            p.start()
+        try:
+            hits = memory_store_mod.search_memory("wire protocols")
+        finally:
+            for p in reversed(patches):
+                p.stop()
+        self.assertIn("r", {h.get("store") for h in hits})
+        self.assertTrue(any(h.get("file") == "docs/decisions/001.md" for h in hits))
 
 
 if __name__ == "__main__":

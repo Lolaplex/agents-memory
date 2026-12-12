@@ -9,6 +9,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from agents_workspace.fileoverlay import effective_entries, effective_file
+
 from . import store
 
 ACTIVE_SKILLS_REL = "active_skills.json"
@@ -116,9 +118,10 @@ def list_installed_skills() -> List[str]:
     if not sdir.is_dir():
         return []
     skills: List[str] = []
-    for item in sorted(sdir.iterdir()):
-        if item.is_dir() and (item / "SKILL.md").is_file():
-            skills.append(item.name)
+    for rel in effective_entries(sdir):
+        parts = rel.split("/")
+        if len(parts) == 2 and parts[1] == "SKILL.md" and parts[0] != "projection":
+            skills.append(parts[0])
     return skills
 
 
@@ -245,8 +248,8 @@ def get_active_skills_rules() -> List[str]:
 
     rules: List[str] = []
     for name in active:
-        skill_file = sdir / name / "SKILL.md"
-        if not skill_file.is_file():
+        skill_file = effective_file(sdir, f"{name}/SKILL.md")
+        if skill_file is None or not skill_file.is_file():
             continue
         level = intensities.get(name, "full")
         rules.extend(extract_skill_rules(name, skill_file, level))
@@ -345,7 +348,8 @@ def skills_enable_cmd(name: str, intensity: str = "") -> int:
         return 1
     level = cfg.get("intensity", {}).get(name, "full")
     sdir = skills_dir()
-    if not (sdir / name / "SKILL.md").is_file():
+    skill_file = effective_file(sdir, f"{name}/SKILL.md")
+    if skill_file is None or not skill_file.is_file():
         print(f"Enabled skill '{name}' (intensity: {level}) [Note: {name}/SKILL.md not found in {sdir}]")
     else:
         print(f"Enabled skill '{name}' (intensity: {level})")

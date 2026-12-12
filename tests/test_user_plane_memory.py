@@ -1,6 +1,7 @@
 """User-plane memory routing: solo/shared/standalone/unmigrated hosts."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -17,7 +18,9 @@ if _SRC not in sys.path:
 from agents_memory import store as store_mod
 from agents_memory.store import (
     add_memory,
+    delete_memory_file,
     memory_store,
+    read_memory_file,
     resolve_memory_path,
     search_memory,
     write_memory_file,
@@ -39,6 +42,30 @@ _ENV_KEYS = (
 def _write_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def _write_live_overlay(root: Path, rel: str, body: str, *, ms: int = 2000) -> None:
+    """Minimal generated-overlay fixture matching klanker's manifest contract."""
+    data = body.encode("utf-8")
+    generated = root / "projection"
+    target = generated.joinpath(*rel.split("/"))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    _write_json(generated / "index.json", {
+        "version": 1,
+        "files": {
+            rel: {
+                "ord": f"{ms:013d}.00000.nodeTest",
+                "ms": ms,
+                "deleted": False,
+                "host": "nodeTest",
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "encoding": "utf-8",
+                "size": len(data),
+                "mtime_ms": ms,
+            },
+        },
+    })
 
 
 class UserPlaneCase(unittest.TestCase):
@@ -365,6 +392,63 @@ class TestWorkspaceEnvContract(UserPlaneCase):
             self.assertIn("user-rule-canary", rules)
             self.assertIn("workspace-rule-canary", rules)
             self.assertEqual(rules.count("shared-rule-canary"), 1)
+
+    def test_split_tombstoned_or_empty_rules_do_not_resurrect_legacy_mirror(self):
+        from agents_memory.rules import load_rules
+        from agents_workspace.fileoverlay import PROJECTION_VERSION
+
+        user, ws = self.split_fixture()
+        legacy = user.memory / "rules" / "HARD.md"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_text("- legacy-mirror-rule\n", encoding="utf-8")
+        turn_env = ws.env(base={}, role="turn")
+
+        # Existing-but-empty canonical files are explicit truth, not a miss.
+        (user.rules / "HARD.md").write_text("", encoding="utf-8")
+        (ws.rules / "HARD.md").write_text("", encoding="utf-8")
+        with self.applied_env(turn_env):
+            self.assertEqual(load_rules(), [])
+
+        # A sync tombstone is likewise explicit truth. Removing the canonical
+        # files must not fall through to the one-release memory mirror.
+        (user.rules / "HARD.md").unlink()
+        (ws.rules / "HARD.md").unlink()
+        projection = user.rules / "projection"
+        projection.mkdir(parents=True, exist_ok=True)
+        (projection / "index.json").write_text(json.dumps({
+            "version": PROJECTION_VERSION,
+            "files": {
+                "HARD.md": {
+                    "ord": "0000000002000.00000.nodeTest",
+                    "ms": 2000,
+                    "deleted": True,
+                    "host": "nodeTest",
+                },
+            },
+        }), encoding="utf-8")
+        with self.applied_env(turn_env):
+            self.assertEqual(load_rules(), [])
+
+    def test_mdc_consumers_read_generated_overlay_but_projection_is_not_writable(self):
+        user, ws = self.split_fixture()
+        body = "# Synced always-on rule\n\nremote-rule-canary\n"
+        _write_live_overlay(ws.rules, "synced.mdc", body)
+        turn_env = ws.env(base={}, role="turn")
+
+        with self.applied_env(turn_env):
+            self.assertEqual(read_memory_file("rules/synced.mdc"), body)
+            with self.assertRaises(ValueError):
+                resolve_memory_path("rules/projection/synced.mdc")
+            with self.assertRaises(ValueError):
+                write_memory_file("user/projection/generated.md", "not a source")
+            with self.assertRaises(PermissionError):
+                delete_memory_file("rules/synced.mdc")
+            fake_home = self.root / "fake-home"
+            with patch.object(Path, "home", return_value=fake_home):
+                written, warnings = store_mod.bind_host_rules(store_mod.canonical_agent_rule())
+            bound = fake_home / ".cursor" / "rules" / "synced.mdc"
+            self.assertTrue(bound.exists())
+            self.assertEqual(bound.read_text(encoding="utf-8"), body)
 
     def test_shared_turn_env_memory_exports_still_block_user_plane(self):
         from agents_memory.rules import load_rules

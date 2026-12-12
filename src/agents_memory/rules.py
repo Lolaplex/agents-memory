@@ -23,6 +23,8 @@ import weakref
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from agents_workspace.fileoverlay import effective_file, read_projection_manifest
+
 from . import store
 
 RULES_REL = "rules/HARD.md"  # legacy location inside the memory store (one release)
@@ -115,21 +117,28 @@ def _legacy_global_rules_path() -> Path:
     return store.USER_MEMORY / RULES_REL
 
 
-def _rules_read_path(project: Optional[str] = None) -> Path:
-    """Read path honoring the one-release legacy location for the global file."""
+def _rules_read_path(project: Optional[str] = None) -> Optional[Path]:
+    """Read path honoring synced overlays and the one-release legacy location."""
     path = rules_path(project)
     if project:
         return path
-    if not path.is_file():
-        legacy = _legacy_global_rules_path()
-        if legacy.is_file():
-            import warnings
-            warnings.warn(
-                f"{legacy} is deprecated; move to {path} (alias removed after one release)",
-                DeprecationWarning,
-                stacklevel=3,
-            )
-            return legacy
+    effective = effective_file(path.parent, "HARD.md")
+    if effective is not None:
+        return effective
+    if "HARD.md" in read_projection_manifest(path.parent):
+        # A sync tombstone (or a live datom whose generated copy is missing)
+        # is explicit overlay state. Falling through to the same-named source
+        # or legacy mirror would resurrect exactly what the tombstone hides.
+        return None
+    legacy = _legacy_global_rules_path()
+    if legacy.is_file():
+        import warnings
+        warnings.warn(
+            f"{legacy} is deprecated; move to {path} (alias removed after one release)",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+        return legacy
     return path
 
 
@@ -206,11 +215,26 @@ def _rule_line_indexes(lines: List[str]) -> List[int]:
 
 def _parse_rules_file(path) -> List[str]:
     try:
-        if not path.is_file():
+        if path is None or not path.is_file():
             return []
         return parse_rules(path.read_text(encoding="utf-8"))
     except OSError:
         return []
+
+
+def _parse_effective_hard_rules(root: Path) -> Tuple[List[str], bool]:
+    """Rules plus file-presence truth through the source+sync union.
+
+    Presence matters even when the parsed rule list is empty: an empty
+    canonical file suppresses the one-release legacy mirror, and a sync
+    tombstone must suppress it too rather than resurrect migration residue.
+    """
+    effective = effective_file(root, "HARD.md")
+    if effective is not None:
+        return _parse_rules_file(effective), True
+    if "HARD.md" in read_projection_manifest(root):
+        return [], True
+    return [], False
 
 
 def load_rules(project: Optional[str] = None) -> List[str]:
@@ -228,16 +252,19 @@ def load_rules(project: Optional[str] = None) -> List[str]:
         if ms is not None and ms.is_shared_workspace:
             # Zero exceptions: never the user plane, never the legacy
             # user-store fallback location.
-            return _parse_rules_file(ms.workspace_rules / "HARD.md")
+            return _parse_rules_file(
+                effective_file(ms.workspace_rules, "HARD.md"))
         if ms is not None and ms.has_split_user_plane:
-            user_rules = _parse_rules_file(ms.user_rules / "HARD.md")
-            ws_rules = _parse_rules_file(ms.workspace_rules / "HARD.md")
+            user_rules, user_present = _parse_effective_hard_rules(ms.user_rules)
+            ws_rules, ws_present = _parse_effective_hard_rules(ms.workspace_rules)
             if user_rules or ws_rules:
                 out: List[str] = list(user_rules)
                 for line in ws_rules:
                     if line not in out:
                         out.append(line)
                 return out
+            if user_present or ws_present:
+                return []
     try:
         path = _rules_read_path(project)
     except RulesError:

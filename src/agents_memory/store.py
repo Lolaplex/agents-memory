@@ -715,8 +715,35 @@ def _refuse_frozen_rejected_write(path: Path, operation: str = "modify") -> None
     )
 
 
+def _refuse_generated_projection_write(path: Path) -> None:
+    """Reserve first-level ``projection`` trees as generated read overlays."""
+    from agents_workspace.fileoverlay import is_projection_part
+
+    try:
+        target = Path(path).resolve()
+    except OSError:
+        target = Path(path)
+    bases = []
+    try:
+        ms = memory_store()
+        bases.append(_attr("USER_MEMORY"))
+        if ms.has_split_user_plane:
+            bases.append(ms.workspace_memory)
+        bases.extend(p.memory_dir for p in parse_projects())
+    except Exception:
+        bases = []
+    for base in bases:
+        try:
+            rel = target.relative_to(base.resolve())
+        except (OSError, ValueError):
+            continue
+        if rel.parts and is_projection_part(rel.parts[0]):
+            raise ValueError("projection is generated and is not a memory write surface")
+
+
 def _persist_memory_file(path: Path, content: str) -> MemoryReceipt:
     """Write ``content``, read it back, and return a receipt only on a match."""
+    _refuse_generated_projection_write(path)
     _refuse_frozen_rejected_write(path)
     expected = _expected_persisted_text(content)
     _write(path, content)
@@ -1135,13 +1162,26 @@ def _host_rule_dirs() -> Tuple[Path, ...]:
 
 
 def bind_host_rules(canonical: Path) -> Tuple[List[str], List[str]]:
-    """Bind every ``<ws>/rules/*.mdc`` into host rule slots (e.g. ``~/.cursor/rules/``)."""
+    """Bind effective ``<ws>/rules/*.mdc`` files into host rule slots.
+
+    Reads use the source+sync union. In particular a replicated remote rule
+    can bind before a local source exists, while a tombstoned canonical file
+    stays hidden. ``canonical`` remains a write-path concept; because it lives
+    in this same directory it needs no separate read insertion here.
+    """
+    from agents_workspace.fileoverlay import effective_entries
+
     written: List[str] = []
     warnings: List[str] = []
-    _attr("AGENTS_RULES").mkdir(parents=True, exist_ok=True)
-    sources = sorted(_attr("AGENTS_RULES").glob("*.mdc"), key=lambda p: p.name.lower())
-    if canonical.exists() and canonical not in sources:
-        sources.insert(0, canonical)
+    rules_root = _attr("AGENTS_RULES")
+    rules_root.mkdir(parents=True, exist_ok=True)
+    sources = sorted(
+        (
+            effective.path for rel, effective in effective_entries(rules_root).items()
+            if "/" not in rel and rel.lower().endswith(".mdc")
+        ),
+        key=lambda p: p.name.lower(),
+    )
     for rules_dir in _host_rule_dirs():
         rules_dir.mkdir(parents=True, exist_ok=True)
         for src in sources:
@@ -1522,7 +1562,9 @@ def zed_skills_root() -> Path:
 
 
 def mirror_skills_to_zed() -> List[str]:
-    """Copy user skills from editor skill folders into the workspace skills dir."""
+    """Copy user skills from editor skill folders into the user skills dir."""
+    from agents_workspace.fileoverlay import is_projection_part
+
     dest_root = zed_skills_root()
     dest_root.mkdir(parents=True, exist_ok=True)
     written: List[str] = []
@@ -1530,7 +1572,8 @@ def mirror_skills_to_zed() -> List[str]:
         if not src_root.is_dir():
             continue
         for child in sorted(src_root.iterdir()):
-            if not child.is_dir() or child.name in SKIP_SKILL_NAMES:
+            if not child.is_dir() or child.name in SKIP_SKILL_NAMES \
+                    or is_projection_part(child.name):
                 continue
             skill_md = child / "SKILL.md"
             if not skill_md.is_file():
@@ -2509,6 +2552,18 @@ def _confine(base: Path, rel: str, root: str) -> Path:
     return target
 
 
+def _confine_rules_path(base: Path, rel: str, root: str) -> Path:
+    """Confine a rules memory id, reserving the generated overlay tree."""
+    from agents_workspace.fileoverlay import is_projection_part
+
+    first = rel.replace("\\", "/").split("/", 1)[0]
+    if is_projection_part(first):
+        raise ValueError(
+            f"memory path {rel!r} escapes root {root}: projection is generated"
+        )
+    return _confine(base, rel, root)
+
+
 def resolve_memory_path(rel: str) -> Path:
     rel = rel.strip()
     if rel.startswith("memory:"):
@@ -2537,9 +2592,29 @@ def resolve_memory_path(rel: str) -> Path:
         if ms.has_split_user_plane:
             bases.extend([ms.workspace_memory, ms.workspace_rules])
         bases.extend(p.memory_dir for p in parse_projects())
+        rules_bases = set()
+        try:
+            rules_bases.add(_attr("AGENTS_RULES").resolve())
+            if ms.has_split_user_plane:
+                rules_bases.add(ms.workspace_rules.resolve())
+        except OSError:
+            pass
         for base in bases:
             try:
-                if target.is_relative_to(base.resolve()):
+                base_res = base.resolve()
+                if target.is_relative_to(base_res):
+                    if base_res in rules_bases:
+                        from agents_workspace.fileoverlay import is_projection_part
+
+                        try:
+                            first = target.relative_to(base_res).parts[0]
+                        except (ValueError, IndexError):
+                            first = ""
+                        if is_projection_part(first):
+                            raise ValueError(
+                                f"memory path {rel!r} escapes every store root: "
+                                "projection is generated"
+                            )
                     return target
             except OSError:
                 continue
@@ -2564,13 +2639,14 @@ def resolve_memory_path(rel: str) -> Path:
             memory_store().workspace_memory, rel[len("workspace/") :], "workspace"
         )
     if rel.startswith("workspace-rules/"):
-        return _confine(
+        return _confine_rules_path(
             memory_store().workspace_rules,
             rel[len("workspace-rules/") :],
             "workspace-rules",
         )
     if rel.startswith("rules/"):
-        return _confine(_attr("AGENTS_RULES"), rel[len("rules/") :], "rules")
+        return _confine_rules_path(
+            _attr("AGENTS_RULES"), rel[len("rules/") :], "rules")
     if rel.startswith("user/"):
         return _confine(_attr("USER_MEMORY"), rel[len("user/") :], "user")
     if rel == "ws" or rel.startswith("ws/"):
@@ -2600,10 +2676,54 @@ def resolve_memory_path(rel: str) -> Path:
     raise FileNotFoundError(rel)
 
 
+def _effective_rules_read_path(path: Path) -> Optional[Path]:
+    """Resolve rules reads through the sync union; writes never use this."""
+    from agents_workspace.fileoverlay import (
+        effective_file,
+        read_projection_manifest,
+        valid_overlay_rel,
+    )
+
+    try:
+        ms = memory_store()
+    except Exception:
+        return path
+    bases = [_attr("AGENTS_RULES")]
+    if ms.has_split_user_plane:
+        bases.append(ms.workspace_rules)
+    seen = set()
+    try:
+        target = path.resolve()
+    except OSError:
+        target = path
+    for base in bases:
+        try:
+            base_res = base.resolve()
+        except OSError:
+            continue
+        if base_res in seen:
+            continue
+        seen.add(base_res)
+        try:
+            rel = target.relative_to(base_res).as_posix()
+        except ValueError:
+            continue
+        if not valid_overlay_rel(rel):
+            return path
+        effective = effective_file(base_res, rel)
+        if effective is not None:
+            return effective
+        if rel in read_projection_manifest(base_res):
+            return None
+        return path
+    return path
+
+
 def read_memory_file(file_id_or_path: str) -> str:
     """Read the raw content of any memory or rule file by id or path."""
     path = resolve_memory_path(file_id_or_path)
-    if not path.is_file():
+    path = _effective_rules_read_path(path)
+    if path is None or not path.is_file():
         raise FileNotFoundError(
             f"Memory file not found: {file_id_or_path}. Do NOT retry the "
             "identical id - discover valid ids first (search_memory or the "
@@ -3493,11 +3613,57 @@ def clear_acknowledged_deletions(acknowledged: list[str]) -> None:
         log_file.unlink(missing_ok=True)
 
 
+def _refuse_projection_winner_delete(path: Path) -> None:
+    """Guard file deletes when the visible union winner is generated state."""
+    from agents_workspace.fileoverlay import (
+        effective_file_entry,
+        read_projection_manifest,
+        valid_overlay_rel,
+    )
+
+    try:
+        ms = memory_store()
+    except Exception:
+        return
+    bases = [_attr("AGENTS_RULES"), _attr("USER_MEMORY")]
+    if ms.has_split_user_plane:
+        bases.extend([ms.workspace_rules, ms.workspace_memory])
+    seen = set()
+    try:
+        target = Path(path).resolve()
+    except OSError:
+        target = Path(path)
+    for base in bases:
+        try:
+            base_res = base.resolve()
+        except OSError:
+            continue
+        if base_res in seen:
+            continue
+        seen.add(base_res)
+        try:
+            rel = target.relative_to(base_res).as_posix()
+        except ValueError:
+            continue
+        if not valid_overlay_rel(rel):
+            return
+        entry = effective_file_entry(base_res, rel)
+        if entry is not None and entry.origin == "projection":
+            raise PermissionError(
+                "file is a newer replicated projection; delete the source on its owning host"
+            )
+        if entry is None and rel in read_projection_manifest(base_res):
+            raise FileNotFoundError(str(path))
+        return
+
+
 def delete_memory_file(file_id_or_path: str, auto_sync: Optional[bool] = None) -> bool:
     """Delete a memory or rule file and sync injection."""
     auto_sync = _auto_sync(auto_sync)
     path = resolve_memory_path(file_id_or_path)
     _refuse_rules_write(path)
+    _refuse_generated_projection_write(path)
+    _refuse_projection_winner_delete(path)
     if not path.is_file():
         raise FileNotFoundError(f"Memory file not found: {file_id_or_path}")
     _refuse_frozen_rejected_write(path, "delete")

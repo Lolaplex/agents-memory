@@ -48,7 +48,11 @@ def _attr(name: str) -> Any:
 
 
 def ensure_index_dir() -> Path:
-    """Ensure the workspace memory .index dir exists and is gitignored."""
+    """Ensure the memory plane's .index dir exists and is gitignored.
+
+    Follows ``memory_store().index_dir`` — the user plane on split hosts,
+    ``<ws>/memory`` on unsplit/shared ones.
+    """
     target = store.memory_store().index_dir
     target.mkdir(parents=True, exist_ok=True)
     gi = target / ".gitignore"

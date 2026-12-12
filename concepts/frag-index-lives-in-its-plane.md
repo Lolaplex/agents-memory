@@ -1,0 +1,23 @@
+---
+type: belief
+id: frag-index-lives-in-its-plane
+provenance: 2026-12-12 — agents-board #273: on split solo hosts rebuild_index wrote the FTS index into the workspace tree while search_memory read it from the user plane; FTS fill silently absent
+ts: 2026-12-12
+---
+
+An index lives in the plane of the tree it indexes. The write path, the
+scan root, and the read path must resolve through one property — never
+through independent path arithmetic that can drift apart. On split hosts
+user memory is indexed into the user plane and searched there; workspace
+memory stays in the workspace tree. A shared or multi-member workspace
+resolves no user plane at all, so no user index can ever be built there:
+the privacy gate falls out of the plane semantics, not out of a special
+case that someone must remember to add.
+
+Projection copies (synced remote memory materialized as generated files)
+are visibility, not authorship. Dedupe them by canonical identity at the
+query choke point — the source representation beats the copy, and the copy
+surfaces only when no source exists. Blind exclusion is wrong because the
+copy is the sole visibility path for remote-only entities; indexing-time
+exclusion is wrong because sync writes copies outside this package and
+deletion of a source must let the copy surface immediately.

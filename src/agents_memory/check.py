@@ -21,7 +21,10 @@ from . import frontmatter as fm_schema
 from . import store
 from .index import parse_frontmatter_and_content
 
-SKIP_PARTS = frozenset({".index", "export", "staging", "orphans", "mirror"})
+# "projection": klanker's generated sync copies under memory/projection/ are
+# machine-maintained replicas, not authored notes — linting them duplicates
+# noise (stubs, frontmatter, dangling refs) their source note already carries.
+SKIP_PARTS = frozenset({".index", "export", "staging", "orphans", "mirror", "projection"})
 
 
 def _iter_notes() -> list[Path]:

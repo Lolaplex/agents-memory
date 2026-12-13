@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Hybrid FTS5 + stdlib word/char-ngram TF-IDF retrieval lane with canonical file-level RRF (`k=60`) inside `index.search_hybrid` (`klanker#341`): lifts morphology/compound and cross-lingual recall while remaining 100% pure stdlib, strictly plane-local, and automatically invalidated on any file change. `_fts_file_hit` now maps char-ngram-matched documents cleanly to their best matching line instead of dropping hits without exact whole-word overlap.
 - `--help-json` emits `cordis_expose: true` so agents-harness auto-mounts this package's commands as Cordis tools when no checked-in manifest exists (#32/#34).
 - Plane-complete build-on-demand FTS indexing: split hosts keep separate plane-local user/project and workspace indexes, merged only at query time; missing or stale derived indexes rebuild with one stderr build line.
 - MCP `search_memory` accepts `limit` (default 20), and FTS-backed hits carry snippet, rank, and stored mtime metadata.

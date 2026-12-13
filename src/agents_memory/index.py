@@ -615,7 +615,10 @@ def search_hybrid(
 
     # Match exact phrase or individual words. FTS5's bm25 rank is ascending;
     # stored mtime is the deterministic recency tie-break for equally ranked rows.
+    # Lane 2 (klanker#341): plane-local stdlib word+char-ngram TF-IDF cosine,
+    # fused with FTS5 via canonical file-level Reciprocal Rank Fusion (k=60).
     fts_query = ' OR '.join(f'"{t}"' for t in clean_terms)
+    cand_limit = max(limit * 3, 60)
 
     sql = """
         SELECT d.id, d.title, d.project, d.frontmatter_json,
@@ -630,20 +633,36 @@ def search_hybrid(
     sql += scope_sql
     params.extend(scope_params)
     sql += " ORDER BY rank, d.mtime DESC LIMIT ?"
-    params.append(max(1, limit))
+    params.append(cand_limit)
 
-    def _rows(conn: sqlite3.Connection) -> List[tuple]:
+    tfidf_sql = (
+        "SELECT d.id, d.title, d.headings, d.content, d.mtime, d.project, d.frontmatter_json"
+        " FROM documents d WHERE 1=1"
+        + scope_sql
+        + " ORDER BY d.id"
+    )
+
+    from .tfidf import build_tfidf_snippet, get_cached_tfidf
+
+    def _query_plane(conn: sqlite3.Connection) -> Tuple[List[tuple], List[tuple]]:
         cur = conn.cursor()
         cur.execute(sql, params)
-        return cur.fetchall()
+        fts_rows = cur.fetchall()
+        cur.execute(tfidf_sql, scope_params)
+        doc_rows = cur.fetchall()
+        return fts_rows, doc_rows
 
-    rows_by_id: Dict[str, tuple] = {}
+    fts_by_id: Dict[str, tuple] = {}
+    doc_meta_by_id: Dict[str, tuple] = {}
+    tfidf_by_id: Dict[str, float] = {}
+
     for target_path in target_paths:
-        rows: List[tuple] = []
+        fts_rows: List[tuple] = []
+        doc_rows: List[tuple] = []
         for attempt in range(2):
             conn = get_db(target_path)
             try:
-                rows = _rows(conn)
+                fts_rows, doc_rows = _query_plane(conn)
             except sqlite3.OperationalError as exc:
                 conn.close()
                 if attempt == 1:
@@ -660,27 +679,89 @@ def search_hybrid(
                 continue
             conn.close()
             break
-        for row in rows:
-            doc_id = str(row[0])
-            prior = rows_by_id.get(doc_id)
-            if prior is None or float(row[5]) < float(prior[5]):
-                rows_by_id[doc_id] = row
 
-    rows = sorted(
-        rows_by_id.values(),
+        for row in fts_rows:
+            doc_id = str(row[0])
+            prior = fts_by_id.get(doc_id)
+            if prior is None or float(row[5]) < float(prior[5]):
+                fts_by_id[doc_id] = row
+
+        if doc_rows:
+            for drow in doc_rows:
+                doc_meta_by_id[str(drow[0])] = drow
+            cache_ns = f"{os.path.normcase(os.path.abspath(str(target_path)))}|{scope}|{token}"
+            tfidf_idx = get_cached_tfidf(cache_ns, doc_rows)
+            for doc_id, score in tfidf_idx.search(query, limit=cand_limit):
+                prev = tfidf_by_id.get(doc_id)
+                if prev is None or score > prev:
+                    tfidf_by_id[doc_id] = score
+
+    # Build ordered lane rankings across queried planes.
+    fts_ordered = sorted(
+        fts_by_id.values(),
         key=lambda row: (float(row[5]), -float(row[6] or 0), str(row[0])),
+    )[:cand_limit]
+    tfidf_ordered = sorted(
+        tfidf_by_id.items(),
+        key=lambda kv: (
+            -kv[1],
+            -float((doc_meta_by_id.get(kv[0]) or (None, None, None, None, 0.0))[4] or 0.0),
+            kv[0],
+        ),
+    )[:cand_limit]
+
+    # Canonical file-level RRF (k=60): fuse FTS5 + TF-IDF by canonical entity key,
+    # keeping source documents over projection copies when both surface.
+    rrf_k = 60.0
+    rrf_scores: Dict[str, float] = {}
+    chosen_id: Dict[str, str] = {}
+
+    def _register(doc_id: str, rank_1based: int) -> None:
+        canon = store.canonical_entity_key(doc_id)
+        rrf_scores[canon] = rrf_scores.get(canon, 0.0) + 1.0 / (rrf_k + rank_1based)
+        cur_id = chosen_id.get(canon)
+        if cur_id is None or (cur_id != canon and doc_id == canon):
+            chosen_id[canon] = doc_id
+
+    for idx_pos, row in enumerate(fts_ordered, 1):
+        _register(str(row[0]), idx_pos)
+    for idx_pos, (doc_id, _score) in enumerate(tfidf_ordered, 1):
+        _register(doc_id, idx_pos)
+
+    def _mtime_for(doc_id: str) -> float:
+        frow = fts_by_id.get(doc_id)
+        if frow is not None:
+            return float(frow[6] or 0.0)
+        drow = doc_meta_by_id.get(doc_id)
+        if drow is not None:
+            return float(drow[4] or 0.0)
+        return 0.0
+
+    fused_canons = sorted(
+        rrf_scores.keys(),
+        key=lambda c: (-rrf_scores[c], -_mtime_for(chosen_id[c]), chosen_id[c]),
     )[: max(1, limit)]
 
     hits: List[Dict[str, Any]] = []
-    for row in rows:
-        doc_id, title, proj, fm_json, snip, rank, mtime = row
+    for canon in fused_canons:
+        doc_id = chosen_id[canon]
+        score = rrf_scores[canon]
+        frow = fts_by_id.get(doc_id)
+        if frow is not None:
+            _id, title, proj, fm_json, snip, _bm25, mtime = frow
+        else:
+            drow = doc_meta_by_id.get(doc_id)
+            if drow is None:
+                continue
+            _id, title, _headings, content, mtime, proj, fm_json = drow
+            snip = build_tfidf_snippet(str(content or ""), query)
         fm = json.loads(fm_json) if fm_json else {}
         hits.append({
             "id": doc_id,
             "title": title,
             "project": proj,
             "snippet": snip,
-            "rank": rank,
+            "rank": -round(score, 8),
             "mtime": mtime,
             "frontmatter": fm,
         })

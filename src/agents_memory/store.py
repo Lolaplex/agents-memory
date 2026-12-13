@@ -3040,7 +3040,7 @@ def _line_search_hit(ident: str, line_no: int, text: str) -> dict[str, Any]:
 
 
 def _fts_file_hit(fid: str, query: str) -> Optional[dict[str, Any]]:
-    """Map an FTS document id to a real line hit. Skip if no term lands on a line."""
+    """Map a ranked document id to a real line hit (word match, then char-ngram fallback)."""
     try:
         path = resolve_memory_path(fid)
     except (FileNotFoundError, OSError, ValueError):
@@ -3050,10 +3050,45 @@ def _fts_file_hit(fid: str, query: str) -> Optional[dict[str, Any]]:
     terms = [t.lower() for t in re.findall(r"\w+", query)]
     if not terms:
         return None
-    for i, line in enumerate(_read_cached_lines(path), 1):
+    lines = _read_cached_lines(path)
+    for i, line in enumerate(lines, 1):
         low = line.lower()
         if any(t in low for t in terms):
             return _line_search_hit(fid, i, line)
+    # Hybrid TF-IDF fallback: morphology/compound or cross-lingual hits may match
+    # via char n-grams rather than literal whole-word substrings. Pick the line
+    # with the strongest n-gram overlap, else the first non-empty body line.
+    from .tfidf import extract_features
+
+    q_feats = set(extract_features(query))
+    best_idx = 0
+    best_line = ""
+    best_overlap = 0
+    first_idx = 0
+    first_line = ""
+    in_fm = False
+    for i, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if i == 1 and stripped == "---":
+            in_fm = True
+            continue
+        if in_fm:
+            if stripped == "---":
+                in_fm = False
+            continue
+        if not stripped:
+            continue
+        if first_idx == 0:
+            first_idx, first_line = i, line
+        if q_feats:
+            overlap = len(q_feats & set(extract_features(stripped)))
+            if overlap > best_overlap:
+                best_overlap = overlap
+                best_idx, best_line = i, line
+    if best_idx:
+        return _line_search_hit(fid, best_idx, best_line)
+    if first_idx:
+        return _line_search_hit(fid, first_idx, first_line)
     return None
 
 

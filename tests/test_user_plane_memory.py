@@ -637,9 +637,9 @@ class TestSharedWorkspaceGate(UserPlaneCase):
         self.assertIn("shared-ws-rule", rules)
         self.assertNotIn("private-user-rule", rules)
 
-    def test_shared_workspace_never_builds_user_index(self):
-        """No user plane resolves on shared workspaces: the index must stay
-        in the workspace tree and never contain user-plane content."""
+    def test_ambient_shared_workspace_never_builds_user_index(self):
+        """No user plane resolves on an ambient shared turn: the index must
+        stay in the workspace tree and never contain user-plane content."""
         import sqlite3
 
         import agents_memory.index as index_mod
@@ -652,7 +652,7 @@ class TestSharedWorkspaceGate(UserPlaneCase):
         self.assertTrue(db.is_file())
         self.assertFalse(
             (user.memory / ".index").exists(),
-            "shared workspaces must never write an index into the user plane",
+            "ambient shared turns must never write an index into the user plane",
         )
         conn = sqlite3.connect(str(db))
         try:
@@ -663,6 +663,270 @@ class TestSharedWorkspaceGate(UserPlaneCase):
         blob = "\n".join(r[1] for r in rows)
         self.assertNotIn("secret-user-fact", blob)
         self.assertFalse(any(r[0] == "user/USER.md" for r in rows))
+
+
+class TestSharedActorPlane(UserPlaneCase):
+    def actor_fixture(self):
+        alice = self.make_user_plane("u_aliceactor")
+        bob = self.make_user_plane("u_bobactor01")
+        ws = self.make_ws(shared=True)
+        for path in (alice.memory, alice.rules, bob.memory, bob.rules, ws.memory, ws.rules):
+            path.mkdir(parents=True, exist_ok=True)
+        (alice.memory / "USER.md").write_text("# User\nalice-private-canary\n", encoding="utf-8")
+        (bob.memory / "USER.md").write_text("# User\nbob-private-canary\n", encoding="utf-8")
+        (alice.rules / "HARD.md").write_text("- alice-rule-canary\n- shared-rule-canary\n", encoding="utf-8")
+        (bob.rules / "HARD.md").write_text("- bob-rule-canary\n", encoding="utf-8")
+        (ws.memory / "notes").mkdir(parents=True, exist_ok=True)
+        (ws.memory / "notes" / "room.md").write_text("workspace-room-canary\n", encoding="utf-8")
+        (ws.rules / "HARD.md").write_text("- workspace-rule-canary\n- shared-rule-canary\n", encoding="utf-8")
+        return alice, bob, ws
+
+    def actor_env(self):
+        alice, bob, ws = self.actor_fixture()
+        env = ws.env(base={}, role="turn", user=alice)
+        self.assertEqual(env["AGENTS_USER"], alice.id)
+        self.assertEqual(env["AGENTS_USER_DIR"], str(alice.dir))
+        return alice, bob, ws, env
+
+    def test_explicit_actor_plane_resolves_and_scopes_user_memory(self):
+        alice, bob, ws, env = self.actor_env()
+        with self.applied_env(env):
+            ms = memory_store()
+            self.assertEqual(ms.user_plane.id, alice.id)
+            self.assertTrue(ms.has_split_user_plane)
+
+            hits = search_memory("private-canary", scope="user")
+            texts = [h["text"] for h in hits]
+            self.assertTrue(any("alice-private-canary" in t for t in texts))
+            self.assertFalse(any("bob-private-canary" in t for t in texts))
+
+            add_memory("actor-add-canary", kind="note", name="actoradd", scope="user", auto_sync=False)
+            write_memory_file("user/notes/actor-write.md", "actor-write-canary\n", scope="user")
+            self.assertTrue(list(alice.memory.rglob("*actoradd*")))
+            self.assertTrue((alice.memory / "notes" / "actor-write.md").is_file())
+            self.assertFalse(list(bob.memory.rglob("*actoradd*")))
+            self.assertFalse((bob.memory / "notes" / "actor-write.md").exists())
+            self.assertFalse(list(ws.memory.rglob("*actoradd*")))
+            self.assertFalse((ws.memory / "notes" / "actor-write.md").exists())
+
+    def test_explicit_actor_layers_actor_and_workspace_rules_only(self):
+        from agents_memory.rules import load_rules
+
+        alice, bob, ws, env = self.actor_env()
+        with self.applied_env(env):
+            rules = load_rules()
+            self.assertIn("alice-rule-canary", rules)
+            self.assertIn("workspace-rule-canary", rules)
+            self.assertNotIn("bob-rule-canary", rules)
+            self.assertEqual(rules.count("shared-rule-canary"), 1)
+
+    def test_cross_actor_user_plane_paths_and_hits_stay_closed(self):
+        alice, bob, ws, env = self.actor_env()
+        with self.applied_env(env):
+            self.assertEqual(
+                resolve_memory_path(str(alice.memory / "USER.md")),
+                (alice.memory / "USER.md").resolve(),
+            )
+            with self.assertRaises(ValueError):
+                resolve_memory_path(str(bob.memory / "USER.md"))
+            for scope in ("", "user", "all"):
+                hits = search_memory("bob-private-canary", scope=scope)
+                self.assertFalse(any("bob-private-canary" in h["text"] for h in hits))
+
+    def test_actor_plane_indexes_are_plane_local_and_isolated(self):
+        import sqlite3
+
+        import agents_memory.index as index_mod
+
+        alice, bob, ws, env = self.actor_env()
+        (alice.memory / "notes").mkdir(parents=True, exist_ok=True)
+        (bob.memory / "notes").mkdir(parents=True, exist_ok=True)
+        (alice.memory / "notes" / "actorfts.md").write_text(
+            "# Actor FTS\n\nalicealphaqq line one\nalicebetaqq line two\n",
+            encoding="utf-8",
+        )
+        (bob.memory / "notes" / "bobfts.md").write_text(
+            "# Bob FTS\n\nbobalphaqq line one\nbobbetaqq line two\n",
+            encoding="utf-8",
+        )
+        (ws.memory / "notes" / "wsfts.md").write_text(
+            "# Workspace FTS\n\nwsalphaqq line one\nwsbetaqq line two\n",
+            encoding="utf-8",
+        )
+        with self.applied_env(env):
+            self.assertEqual(index_mod.default_fts_path(), alice.memory / ".index" / "fts.sqlite")
+            self.assertEqual(index_mod.workspace_fts_path(), ws.memory / ".index" / "fts.sqlite")
+            self.assertTrue(index_mod.has_split_workspace_index())
+            hits = search_memory("alicealphaqq alicebetaqq", scope="user")
+            self.assertIn("user/notes/actorfts.md", [str(h["file"]) for h in hits])
+            ws_hits = search_memory("wsalphaqq wsbetaqq", scope="workspace")
+            self.assertIn("workspace/notes/wsfts.md", [str(h["file"]) for h in ws_hits])
+
+            alice_db = alice.memory / ".index" / "fts.sqlite"
+            ws_db = ws.memory / ".index" / "fts.sqlite"
+            self.assertTrue(alice_db.is_file())
+            self.assertTrue(ws_db.is_file())
+            self.assertFalse((bob.memory / ".index").exists())
+
+            def rows(db):
+                conn = sqlite3.connect(str(db))
+                try:
+                    return list(conn.execute("SELECT id, content FROM documents"))
+                finally:
+                    conn.close()
+
+            alice_rows = rows(alice_db)
+            ws_rows = rows(ws_db)
+            alice_blob = "\n".join(r[1] for r in alice_rows)
+            ws_blob = "\n".join(r[1] for r in ws_rows)
+            self.assertIn("alicealphaqq", alice_blob)
+            self.assertNotIn("alicealphaqq", ws_blob)
+            self.assertNotIn("bobalphaqq", alice_blob)
+            self.assertNotIn("bobalphaqq", ws_blob)
+            self.assertTrue(all(r[0].startswith(("user/", "project/")) for r in alice_rows))
+            self.assertTrue(all(r[0].startswith("workspace/") for r in ws_rows))
+
+    def test_ambient_shared_turn_is_planeless_and_denies_user_plane(self):
+        from agents_memory.rules import load_rules
+
+        alice, bob, ws = self.actor_fixture()
+        env = ws.env(base={}, role="turn")
+        self.assertNotIn("AGENTS_USER", env)
+        self.assertNotIn("AGENTS_USER_DIR", env)
+        with self.applied_env(env):
+            self.assertIsNone(memory_store().user_plane)
+            with self.assertRaises(PermissionError):
+                search_memory("alice-private-canary", scope="user")
+            with self.assertRaises(PermissionError):
+                add_memory("x", kind="note", name="n", scope="user", auto_sync=False)
+            with self.assertRaises(PermissionError):
+                write_memory_file("user/notes/x.md", "content", scope="user")
+            with self.assertRaises(ValueError):
+                resolve_memory_path(str(alice.memory / "USER.md"))
+            rules = load_rules()
+            self.assertIn("workspace-rule-canary", rules)
+            self.assertNotIn("alice-rule-canary", rules)
+            self.assertNotIn("bob-rule-canary", rules)
+
+    def test_shared_container_env_is_planeless_even_with_user_argument(self):
+        alice, bob, ws = self.actor_fixture()
+        env = ws.env(base={}, role="container", user=alice)
+        self.assertNotIn("AGENTS_USER", env)
+        self.assertNotIn("AGENTS_USER_DIR", env)
+        with self.applied_env(env):
+            self.assertIsNone(memory_store().user_plane)
+
+    def test_actor_env_accepts_user_only_or_user_dir_only_after_integrity_checks(self):
+        alice, bob, ws, env = self.actor_env()
+        user_only = dict(env)
+        user_only.pop("AGENTS_USER_DIR", None)
+        dir_only = dict(env)
+        dir_only.pop("AGENTS_USER", None)
+        for case in (user_only, dir_only):
+            with self.applied_env(case):
+                ms = memory_store()
+                self.assertIsNotNone(ms.user_plane)
+                self.assertEqual(ms.user_plane.id, alice.id)
+
+    def test_tampered_actor_env_fails_closed(self):
+        alice, bob, ws, env = self.actor_env()
+        cases = []
+        mismatched = dict(env)
+        mismatched["AGENTS_USER_DIR"] = str(bob.dir)
+        cases.append(mismatched)
+        nonexistent = dict(env)
+        nonexistent["AGENTS_USER_DIR"] = str(self.host_dir / "users" / "missing")
+        cases.append(nonexistent)
+        uninitialized = dict(env)
+        uninitialized["AGENTS_USER"] = "u_uninitactor"
+        uninitialized["AGENTS_USER_DIR"] = str(self.host_dir / "users" / "u_uninitactor")
+        (self.host_dir / "users" / "u_uninitactor").mkdir(parents=True)
+        cases.append(uninitialized)
+        user_only_uninitialized = dict(env)
+        user_only_uninitialized.pop("AGENTS_USER_DIR", None)
+        user_only_uninitialized["AGENTS_USER"] = "u_uninitactor"
+        cases.append(user_only_uninitialized)
+
+        for case in cases:
+            with self.subTest(case=case["AGENTS_USER_DIR"] if "AGENTS_USER_DIR" in case else "user-only"):
+                with self.applied_env(case):
+                    self.assertIsNone(memory_store().user_plane)
+
+    def make_dir_link(self, link: Path, target: Path) -> None:
+        import subprocess
+
+        if os.name == "nt":
+            result = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                capture_output=True,
+            )
+            if result.returncode == 0:
+                return
+        try:
+            os.symlink(target, link, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(f"directory link unavailable: {exc}")
+
+    def test_reparse_links_never_leak_into_memory_staging_index_or_catalog_scans(self):
+        from agents_memory import index as index_mod
+        from agents_memory.ingest_catalog import claude_rows, copilot_rows
+        from agents_memory.walksafe import _is_link_or_reparse
+
+        alice, bob, ws, env = self.actor_env()
+        outside = self.root / "outside-secret"
+        outside.mkdir()
+        (outside / "secret.md").write_text("junction-memory-secret\n", encoding="utf-8")
+        mem_link = ws.memory / "linked-outside"
+        self.make_dir_link(mem_link, outside)
+        self.assertTrue(_is_link_or_reparse(mem_link))
+
+        staging = alice.memory / "staging"
+        staging.mkdir(parents=True, exist_ok=True)
+        staging_link = staging / "linked-outside"
+        self.make_dir_link(staging_link, outside)
+
+        catalog = self.root / "catalog"
+        catalog.mkdir()
+        catalog_outside = self.root / "catalog-outside"
+        catalog_outside.mkdir()
+        (catalog_outside / "secret.jsonl").write_text(
+            json.dumps({"role": "user", "message": {"content": "junction-catalog-secret"}}) + "\n",
+            encoding="utf-8",
+        )
+        catalog_link = catalog / "linked-outside"
+        self.make_dir_link(catalog_link, catalog_outside)
+
+        copilot = self.root / "copilot-catalog"
+        copilot.mkdir()
+        copilot_outside = self.root / "copilot-outside"
+        (copilot_outside / "chatSessions").mkdir(parents=True)
+        (copilot_outside / "chatSessions" / "secret.jsonl").write_text(
+            json.dumps({"kind": 1, "v": {"inputText": "junction-copilot-secret"}}) + "\n",
+            encoding="utf-8",
+        )
+        self.make_dir_link(copilot / "workspace-link", copilot_outside)
+
+        self.assertFalse(any("secret.md" in str(p) for p in store_mod._markdown_under(ws.memory)))
+        with self.applied_env(env):
+            staging_paths = store_mod._collect_staging_paths()
+            self.assertFalse(any("secret.md" in str(p) for p in staging_paths))
+            hits = search_memory("junction-memory-secret", scope="workspace")
+            self.assertFalse(any("junction-memory-secret" in h["text"] for h in hits))
+            index_mod.rebuild_index()
+            db = ws.memory / ".index" / "fts.sqlite"
+            import sqlite3
+
+            conn = sqlite3.connect(str(db))
+            try:
+                blob = "\n".join(r[0] for r in conn.execute("SELECT content FROM documents"))
+            finally:
+                conn.close()
+            self.assertNotIn("junction-memory-secret", blob)
+
+        rows = claude_rows(catalog)
+        self.assertFalse(any("secret.jsonl" in row[2] for row in rows))
+        copilot_rows_out = copilot_rows(copilot)
+        self.assertFalse(any("secret.jsonl" in row[2] for row in copilot_rows_out))
 
 
 if __name__ == "__main__":

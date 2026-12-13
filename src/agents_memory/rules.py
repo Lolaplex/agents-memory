@@ -241,16 +241,17 @@ def load_rules(project: Optional[str] = None) -> List[str]:
     """Rules from the global file, or from one project overlay. Missing file -> [].
 
     On split user-plane hosts the global frame layers user rules first and
-    workspace rules after (exact-line deduped). Shared workspaces read ONLY
-    the workspace rules — user-plane rules never cross the privacy gate.
+    workspace rules after (exact-line deduped). Planeless shared workspaces
+    read ONLY the workspace rules; an explicitly resolved actor plane layers
+    like a solo split host while every other user plane stays closed.
     """
     if project is None:
         try:
             ms = store.memory_store()
         except Exception:
             ms = None
-        if ms is not None and ms.is_shared_workspace:
-            # Zero exceptions: never the user plane, never the legacy
+        if ms is not None and ms.is_shared_workspace and not ms.has_split_user_plane:
+            # Zero exceptions: never a user plane, never the legacy
             # user-store fallback location.
             return _parse_rules_file(
                 effective_file(ms.workspace_rules, "HARD.md"))

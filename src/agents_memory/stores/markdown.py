@@ -10,6 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ..walksafe import _walk_files
+
 
 class MarkdownStore:
     kind = "markdown"
@@ -24,5 +26,5 @@ class MarkdownStore:
         return search_memory(query, limit=limit, include_stores=False)
 
     def status(self) -> dict[str, Any]:
-        n = sum(1 for _ in self.root.rglob("*.md")) if self.root.is_dir() else 0
+        n = sum(1 for _ in _walk_files(self.root, ".md")) if self.root.is_dir() else 0
         return {"name": self.name, "kind": self.kind, "files": n, "root": str(self.root)}

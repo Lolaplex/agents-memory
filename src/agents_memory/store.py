@@ -38,6 +38,7 @@ except ImportError:
 
 from . import PACKAGE_DIR, ROOT
 from .receipt import MemoryReceipt, MemoryWriteVerificationError, verify_memory_write
+from .walksafe import _is_link_or_reparse, _walk_files
 
 
 class _StandaloneHost:
@@ -127,7 +128,8 @@ def _resolve_user_plane(ws):
 
     ``AGENTS_MEMORY_DIR``/``AGENTS_MEMORY_PATH`` scope the workspace memory
     root; they are not user-plane privacy signals and never suppress user-plane
-    resolution by themselves. Shared workspaces never resolve a user plane.
+    resolution by themselves. Shared workspaces resolve only an explicit,
+    integrity-checked actor plane; they never fall back to the ambient owner.
     Inside a workspace turn the user plane must be named by
     ``AGENTS_USER``/``AGENTS_USER_DIR``; the host-owner fallback is reserved
     for standalone IDE/CLI use so user-less (for example container) envs do
@@ -154,11 +156,6 @@ def _resolve_user_plane(ws):
         )
     ):
         return None
-    try:
-        if callable(getattr(ws, "is_shared", None)) and ws.is_shared():
-            return None
-    except Exception:
-        return None
     host = getattr(ws, "host", None)
     if host is None or not callable(getattr(host, "owner_user_id", None)):
         # Standalone fallback views carry no user API; when agents-workspace
@@ -172,25 +169,41 @@ def _resolve_user_plane(ws):
         except Exception:
             return None
     try:
+        shared = bool(callable(getattr(ws, "is_shared", None)) and ws.is_shared())
+    except Exception:
+        shared = True
+    try:
         raw_dir = (os.environ.get("AGENTS_USER_DIR") or "").strip()
-        if raw_dir:
-            udir = Path(raw_dir).expanduser()
-            uid = (os.environ.get("AGENTS_USER") or "").strip() or udir.name
-            if (udir / "user.json").is_file() and callable(
-                getattr(host, "user_exists", None)
-            ) and host.user_exists(uid):
-                return host.user(uid)
-            return None
         raw_user = (os.environ.get("AGENTS_USER") or "").strip()
-        if raw_user and callable(getattr(host, "resolve_user", None)):
-            try:
-                return host.resolve_user(raw_user, create=False)
-            except (ValueError, Exception):
+        if raw_dir:
+            udir = Path(raw_dir).expanduser().resolve()
+            uid = raw_user or udir.name
+            if not uid or not callable(getattr(host, "user_exists", None)):
                 return None
-        if _agent_turn():
+            if not host.user_exists(uid) or not (udir / "user.json").is_file():
+                return None
+            user = host.user(uid)
+            if udir != user.dir.resolve():
+                return None
+            return user
+        if raw_user:
+            if not callable(getattr(host, "resolve_user", None)):
+                return None
+            try:
+                user = host.resolve_user(raw_user, create=False)
+            except Exception:
+                return None
+            if (
+                user is not None
+                and host.user_exists(user.id)
+                and (user.dir / "user.json").is_file()
+            ):
+                return user
+            return None
+        if shared or _agent_turn():
             # Workspace.env() omits AGENTS_USER/AGENTS_USER_DIR in user-less
-            # roles (notably containers). Do not smuggle the host owner into
-            # such a turn through the standalone fallback.
+            # roles (notably containers and ambient shared turns). Do not
+            # smuggle the host owner into such a turn through the fallback.
             return None
         if not callable(getattr(host, "owner_user_id", None)):
             return None
@@ -237,9 +250,12 @@ class MemoryStore:
 
     @property
     def is_shared_workspace(self) -> bool:
-        return bool(
-            callable(getattr(self.ws, "is_shared", None)) and self.ws.is_shared()
-        )
+        try:
+            return bool(
+                callable(getattr(self.ws, "is_shared", None)) and self.ws.is_shared()
+            )
+        except Exception:
+            return True
 
     @property
     def workspace_memory(self) -> Path:
@@ -299,9 +315,9 @@ class MemoryStore:
         # The index is a derived cache of the memory tree it scans, so it
         # lives in the same plane: user-plane memory on split hosts keeps its
         # index inside the private user plane — never in the workspace tree,
-        # which syncs/shares. Unsplit and shared hosts (no user plane) keep
-        # the legacy <ws>/memory location, and shared workspaces therefore
-        # never build a user index at all.
+        # which syncs/shares. Unsplit hosts and planeless shared turns keep
+        # the legacy <ws>/memory location and therefore build no user-plane
+        # index at all.
         return self.memory / ".index"
 
     @property
@@ -390,7 +406,10 @@ def memory_store(workspace: "Workspace | None" = None) -> MemoryStore:
     """The store for ``workspace`` (env-selected when None), cached per dir."""
     ws = _current_workspace(workspace)
     plane = _resolve_user_plane(ws)
-    shared = bool(callable(getattr(ws, "is_shared", None)) and ws.is_shared())
+    try:
+        shared = bool(callable(getattr(ws, "is_shared", None)) and ws.is_shared())
+    except Exception:
+        shared = True
     key = "|".join(
         [
             str(ws.dir.resolve() if ws.dir.exists() else ws.dir),
@@ -902,7 +921,7 @@ def consolidate_repo_leaks() -> List[str]:
         moved.append(str(dest))
 
     for clone_root in CLONE_LEAK_DIRS:
-        if not clone_root.is_dir():
+        if not clone_root.is_dir() or _is_link_or_reparse(clone_root):
             continue
         relocate(clone_root / "USER.md", _attr("USER_MD"))
         relocate(clone_root / "PROJECTS.md", _attr("PROJECTS_MD"))
@@ -928,7 +947,15 @@ def consolidate_repo_leaks() -> List[str]:
                 slug = src.stem
                 dest = _attr("USER_MEMORY") / "projects" / slug / "README.md"
                 relocate(src, dest)
-        for child in sorted(clone_root.rglob("*"), reverse=True):
+        child_dirs: List[Path] = []
+        for dirpath, dirnames, _filenames in os.walk(clone_root):
+            base = Path(dirpath)
+            dirnames[:] = [
+                name for name in dirnames if not _is_link_or_reparse(base / name)
+            ]
+            if base != clone_root:
+                child_dirs.append(base)
+        for child in sorted(child_dirs, reverse=True):
             if child.is_dir() and not any(child.iterdir()):
                 try:
                     child.rmdir()
@@ -2577,17 +2604,26 @@ def resolve_memory_path(rel: str) -> Path:
         target = raw.resolve()
         ms = memory_store()
         if ms.is_shared_workspace:
-            # Zero-exception privacy gate: shared workspaces never read or
-            # write inside the user plane, whatever the caller passes.
+            # Zero-exception privacy gate: an ambient shared turn denies all
+            # user planes; an actor turn admits exactly its own plane.
             users_root = getattr(ms.ws.host, "users_dir", None)
             if users_root is not None:
                 try:
-                    if target.is_relative_to(Path(users_root).resolve()):
+                    users_root_res = Path(users_root).resolve()
+                except OSError:
+                    users_root_res = Path(users_root).absolute()
+                if target.is_relative_to(users_root_res):
+                    allowed = False
+                    if ms.user_plane is not None:
+                        try:
+                            actor_root = ms.user_plane.dir.resolve()
+                        except OSError:
+                            actor_root = None
+                        allowed = actor_root is not None and target.is_relative_to(actor_root)
+                    if not allowed:
                         raise ValueError(
                             f"memory path {rel!r} escapes every store root"
                         )
-                except OSError:
-                    pass
         bases = [_attr("USER_MEMORY"), _attr("AGENTS_RULES")]
         if ms.has_split_user_plane:
             bases.extend([ms.workspace_memory, ms.workspace_rules])
@@ -2755,7 +2791,7 @@ def write_memory_file(
 
     scope = (scope or "").strip().lower()
     ms = memory_store()
-    if scope == "user" and ms.is_shared_workspace:
+    if scope == "user" and ms.is_shared_workspace and ms.user_plane is None:
         raise PermissionError("cannot write to user memory from a shared workspace")
     if scope == "workspace" and not file_id_or_path.startswith(
         ("user/", "workspace/", "project/", "rules/", "workspace-rules/")
@@ -2792,7 +2828,7 @@ def _note_memory_write(path: Path, previous: str, content: str) -> None:
 def _markdown_under(root: Path) -> List[Path]:
     if not root.is_dir():
         return []
-    return sorted(p for p in root.rglob("*.md") if p.is_file())
+    return sorted(p for p in _walk_files(root, ".md") if p.is_file())
 
 
 SEARCH_ALL = "*"
@@ -3234,7 +3270,7 @@ def search_memory(
     if scope not in _SEARCH_SCOPES:
         raise ValueError(f"invalid search scope: {scope!r}")
     ms = memory_store()
-    if ms.is_shared_workspace and scope == "user":
+    if ms.is_shared_workspace and scope == "user" and ms.user_plane is None:
         raise PermissionError("user memory is disabled in shared workspaces")
     limit = max(1, limit)
     q = query.lower().strip()
@@ -3634,7 +3670,7 @@ def add_memory(
     if scope not in ("", "workspace", "user", "project"):
         raise ValueError(f"invalid memory scope: {scope!r}")
     ms = memory_store()
-    if ms.is_shared_workspace and scope == "user":
+    if ms.is_shared_workspace and scope == "user" and ms.user_plane is None:
         raise PermissionError("cannot write to user memory from a shared workspace")
     auto_sync = _auto_sync(auto_sync)
     raw = fact.strip()
@@ -4042,7 +4078,7 @@ def remove_staging_bullet(
         for f in sorted((_attr("USER_MEMORY") / "staging").glob("*.md")):
             if f not in candidate_paths:
                 candidate_paths.append(f)
-        for f in sorted((_attr("USER_MEMORY") / "staging").rglob("*.md")):
+        for f in sorted(_walk_files(_attr("USER_MEMORY") / "staging", ".md")):
             if f not in candidate_paths:
                 candidate_paths.append(f)
 
@@ -4050,7 +4086,7 @@ def remove_staging_bullet(
         if p.memory_dir.is_dir():
             p_staging = p.memory_dir / "staging"
             if p_staging.is_dir():
-                for f in sorted(p_staging.rglob("*.md")):
+                for f in sorted(_walk_files(p_staging, ".md")):
                     if f not in candidate_paths:
                         candidate_paths.append(f)
 
@@ -4153,7 +4189,7 @@ def _collect_staging_paths(project: str = "") -> List[Path]:
             ]
         )
         if (_attr("USER_MEMORY") / "staging").is_dir():
-            for f in sorted((_attr("USER_MEMORY") / "staging").rglob("*.md")):
+            for f in sorted(_walk_files(_attr("USER_MEMORY") / "staging", ".md")):
                 if f.name.startswith("sync-"):
                     continue
                 if f not in candidate_paths:
@@ -4162,7 +4198,7 @@ def _collect_staging_paths(project: str = "") -> List[Path]:
             if p.memory_dir.is_dir():
                 p_staging = p.memory_dir / "staging"
                 if p_staging.is_dir():
-                    for f in sorted(p_staging.rglob("*.md")):
+                    for f in sorted(_walk_files(p_staging, ".md")):
                         if f.name.startswith("sync-"):
                             continue
                         if f not in candidate_paths:
@@ -4764,12 +4800,12 @@ def _collect_raw_session_user_lines() -> List[dict]:
                 files: List[Path] = []
                 if root.is_dir():
                     if (root / "agent-transcripts").is_dir():
-                        files = sorted((root / "agent-transcripts").glob("*/*.jsonl"))
+                        files = sorted(_walk_files(root / "agent-transcripts", ".jsonl", depths=(2,)))
                     elif root.name == "chatSessions" or (root / "chatSessions").is_dir():
                         cs_dir = root if root.name == "chatSessions" else root / "chatSessions"
-                        files = sorted(cs_dir.glob("*.jsonl"))
+                        files = sorted(_walk_files(cs_dir, ".jsonl", depths=(1,)))
                     else:
-                        files = sorted(root.rglob("*.jsonl"))
+                        files = sorted(_walk_files(root, ".jsonl"))
                 elif root.is_file() and root.suffix == ".jsonl":
                     files = [root]
 

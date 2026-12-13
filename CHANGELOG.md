@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP `search_memory` accepts `limit` (default 20), and FTS-backed hits carry snippet, rank, and stored mtime metadata.
 - `get_project_memories` accepts an approximate token budget (default 6000), omits oversize file sections whole, and reports the elided sections.
 - `scripts/retrieval_bench.py` provides a deterministic few-hundred-entry recall bench comparing the legacy cold-index exact scan with the live retrieval pipeline.
+- `scripts/vector_probe.py` quantitative retrieval and vector-lane probe (#315): Recall@k/MRR@k and latency across five realistic memory-search query classes (exact, split, morphology, paraphrase, cross-lingual) over a deterministic corpus, comparing the pre-Wave-1 exact baseline, live FTS5, FTS5+stdlib-TF-IDF fused via file-level RRF, and an optional dense-vector lane through a local OpenAI-compatible embedding endpoint (honestly `unmeasured` when no local runtime is configured — never fabricated), plus a plane-local `embeddings.sqlite` float32 footprint and brute-force cosine scan benchmark. Design write-up in `docs/research/vector-lane-design.md`.
 - Configured non-memory stores in `<memory>/stores.json` are wired into unscoped `search_memory` through the stores/ reciprocal-rank-fusion seam; plane- and project-scoped searches remain memory-plane pure.
 
 ### Security

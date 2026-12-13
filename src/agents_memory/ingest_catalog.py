@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, List, Tuple
 
 from .ingest_common import chats_index_path, clip, record_phase, write_entity_card
+from .walksafe import _is_link_or_reparse, _walk_files
 from .ingest_config import (
     discover_openai_exports,
     get_source,
@@ -77,15 +78,17 @@ def agent_transcript_rows(root: Path) -> List[Row]:
             workspace = "/".join(parts[3:])
 
     if (root / "agent-transcripts").is_dir():
-        paths = sorted((root / "agent-transcripts").glob("*/*.jsonl"))
+        paths = sorted(_walk_files(root / "agent-transcripts", ".jsonl", depths=(2,)))
     elif root.name == "chatSessions":
-        paths = sorted(root.glob("*.jsonl"))
+        paths = sorted(_walk_files(root, ".jsonl", depths=(1,)))
     elif (root / "chatSessions").is_dir():
-        paths = sorted((root / "chatSessions").glob("*.jsonl"))
+        paths = sorted(_walk_files(root / "chatSessions", ".jsonl", depths=(1,)))
     else:
-        paths = sorted(root.glob("*/*.jsonl")) + sorted(root.glob("*.jsonl"))
+        paths = sorted(_walk_files(root, ".jsonl", depths=(2,))) + sorted(
+            _walk_files(root, ".jsonl", depths=(1,))
+        )
         if not paths and root.is_dir():
-            paths = sorted(root.rglob("*.jsonl"))
+            paths = sorted(_walk_files(root, ".jsonl"))
 
     for path in paths:
         if "subagents" in path.parts:
@@ -138,13 +141,18 @@ def copilot_rows(root: Path) -> List[Row]:
     if not root.is_dir():
         return rows
     if root.name == "chatSessions":
-        sessions = sorted(root.glob("*.jsonl"))
+        sessions = sorted(_walk_files(root, ".jsonl", depths=(1,)))
     elif (root / "chatSessions").is_dir():
-        sessions = sorted((root / "chatSessions").glob("*.jsonl"))
+        sessions = sorted(_walk_files(root / "chatSessions", ".jsonl", depths=(1,)))
     else:
-        sessions = sorted(root.glob("*/chatSessions/*.jsonl"))
+        sessions = sorted(
+            p
+            for p in _walk_files(root, ".jsonl", depths=(3,))
+            if len(p.relative_to(root).parts) == 3
+            and p.relative_to(root).parts[1] == "chatSessions"
+        )
         if not sessions:
-            sessions = sorted(root.rglob("*.jsonl"))
+            sessions = sorted(_walk_files(root, ".jsonl"))
 
     for session in sessions:
         folder = "?"
@@ -182,7 +190,7 @@ def claude_rows(root: Path) -> List[Row]:
     rows: List[Row] = []
     if not root.is_dir():
         return rows
-    for path in sorted(root.rglob("*.jsonl")):
+    for path in sorted(_walk_files(root, ".jsonl")):
         project = path.parent.name
         title = path.stem[:12]
         try:
@@ -218,7 +226,7 @@ def brain_rows(label: str, root: Path) -> List[Row]:
     if not root.is_dir():
         return rows
     for brain in sorted(root.iterdir()):
-        if not brain.is_dir() or brain.name.startswith("."):
+        if not brain.is_dir() or brain.name.startswith(".") or _is_link_or_reparse(brain):
             continue
         title = brain.name[:8]
         for name in ("task.md", "walkthrough.md", "implementation_plan.md"):
@@ -236,7 +244,7 @@ def brain_rows(label: str, root: Path) -> List[Row]:
 
 def pi_rows(root: Path) -> List[Row]:
     rows: List[Row] = []
-    for path in sorted(root.rglob("*.jsonl")):
+    for path in sorted(_walk_files(root, ".jsonl")):
         cwd = ""
         title = path.stem[:19]
         try:

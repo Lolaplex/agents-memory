@@ -19,6 +19,7 @@ from .ingest_common import (
     write_staging,
 )
 from .ingest_config import extract_max_bullets, get_source, list_sources, load_ingest, resolve_source_roots
+from .walksafe import _walk_files
 
 
 def _parts_text(content: object) -> str:
@@ -115,15 +116,17 @@ def extract_agent_jsonl(src: dict) -> List[str]:
     lines: List[str] = []
     for root in resolve_source_roots(src):
         if (root / "agent-transcripts").is_dir():
-            paths = sorted((root / "agent-transcripts").glob("*/*.jsonl"))
+            paths = sorted(_walk_files(root / "agent-transcripts", ".jsonl", depths=(2,)))
         elif root.name == "chatSessions":
-            paths = sorted(root.glob("*.jsonl"))
+            paths = sorted(_walk_files(root, ".jsonl", depths=(1,)))
         elif (root / "chatSessions").is_dir():
-            paths = sorted((root / "chatSessions").glob("*.jsonl"))
+            paths = sorted(_walk_files(root / "chatSessions", ".jsonl", depths=(1,)))
         else:
-            paths = sorted(root.glob("*/*.jsonl")) + sorted(root.glob("*.jsonl"))
+            paths = sorted(_walk_files(root, ".jsonl", depths=(2,))) + sorted(
+                _walk_files(root, ".jsonl", depths=(1,))
+            )
             if not paths and root.is_dir():
-                paths = sorted(root.rglob("*.jsonl"))
+                paths = sorted(_walk_files(root, ".jsonl"))
 
         for path in paths:
             if "subagents" in path.parts:
@@ -177,13 +180,18 @@ def extract_copilot_jsonl(src: dict) -> List[str]:
         if not root.is_dir():
             continue
         if root.name == "chatSessions":
-            sessions = sorted(root.glob("*.jsonl"))
+            sessions = sorted(_walk_files(root, ".jsonl", depths=(1,)))
         elif (root / "chatSessions").is_dir():
-            sessions = sorted((root / "chatSessions").glob("*.jsonl"))
+            sessions = sorted(_walk_files(root / "chatSessions", ".jsonl", depths=(1,)))
         else:
-            sessions = sorted(root.glob("*/chatSessions/*.jsonl"))
+            sessions = sorted(
+                p
+                for p in _walk_files(root, ".jsonl", depths=(3,))
+                if len(p.relative_to(root).parts) == 3
+                and p.relative_to(root).parts[1] == "chatSessions"
+            )
             if not sessions:
-                sessions = sorted(root.rglob("*.jsonl"))
+                sessions = sorted(_walk_files(root, ".jsonl"))
 
         for session in sessions:
             title = session.stem[:12]
@@ -229,7 +237,7 @@ def extract_copilot_jsonl(src: dict) -> List[str]:
 def extract_claude_jsonl(src: dict) -> List[str]:
     lines: List[str] = []
     for root in resolve_source_roots(src):
-        for path in sorted(root.rglob("*.jsonl")):
+        for path in sorted(_walk_files(root, ".jsonl")):
 
             def parse(obj, _path=path):
                 role = obj.get("role") or (obj.get("message") or {}).get("role")
@@ -320,7 +328,7 @@ def extract_antigravity_brain(src: dict) -> List[str]:
 def extract_pi_jsonl(src: dict) -> List[str]:
     lines: List[str] = []
     for root in resolve_source_roots(src):
-        for path in sorted(root.rglob("*.jsonl")):
+        for path in sorted(_walk_files(root, ".jsonl")):
 
             def parse(obj, _path=path):
                 if obj.get("type") != "message":

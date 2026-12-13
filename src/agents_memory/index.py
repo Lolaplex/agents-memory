@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import store
+from .walksafe import _walk_files
 from .store import (
     SEARCH_ALL,
     Project,
@@ -208,7 +209,7 @@ def _add_index_source(
     """Append markdown index sources under one plane root."""
     if not root.is_dir():
         return
-    for path in sorted(root.rglob("*.md")):
+    for path in sorted(_walk_files(root, ".md")):
         if not path.is_file():
             continue
         try:

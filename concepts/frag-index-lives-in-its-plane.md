@@ -10,9 +10,12 @@ scan root, and the read path must resolve through one property — never
 through independent path arithmetic that can drift apart. On split hosts
 user memory is indexed into the user plane and searched there; workspace
 memory is indexed in the workspace tree. A shared or multi-member workspace
-resolves no user plane at all, so no user index can ever be built there:
-the privacy gate falls out of the plane semantics, not out of a special
-case that someone must remember to add.
+resolves no ambient user plane, so an ambient shared turn builds no user
+index at all. When execution explicitly declares a locally initialized actor
+plane, that actor is the one user plane: it is indexed in its own tree while
+every inactive user plane remains untouched. The privacy gate falls out of
+the plane semantics, not out of a special case that someone must remember to
+add.
 
 Plane completeness does not license copying a corpus into another plane's
 derived cache. The query choke point may merge ranked rows from separate

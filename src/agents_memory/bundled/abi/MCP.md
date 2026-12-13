@@ -12,7 +12,7 @@ Search local markdown. **Default (`project` omitted) searches memory planes, not
 
 - `project=<slug>` — that clone's `<repo>/.agents/memory/` plus the selected memory plane(s).
 - `project=*` (or `all`) — every registered clone plus the selected memory plane(s).
-- `scope=workspace|user|project|all` — restrict the memory plane; shared workspaces have no accessible user plane.
+- `scope=workspace|user|project|all` — restrict the memory plane; shared workspaces expose only an explicitly declared actor plane, and ambient shared turns expose none.
 - `limit` — maximum hits, default 20.
 
 Exact substring first (at most two hits per file) with stable hash-anchored IDs (`<rel_path>:<line>#<hash8>`, e.g. `user/notes/programming/chat-stores.md:3#a1b2c3d4`), then ranked FTS5 fill from other files so one noisy exact file does not hide another. The FTS index builds on demand when missing or stale. Ranked hits carry snippet/rank/mtime metadata in Python; MCP renders the snippet when present. If `<memory>/stores.json` configures extra stores, unscoped search fuses them by reciprocal rank fusion; plane/project-scoped searches stay memory-only. Repo architecture: `get_project_memories(slug)` or pass `project=`. Does **not** search product chat/jsonl graves — use `chats-index.md` for paths to bodies on disk.

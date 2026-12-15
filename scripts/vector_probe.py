@@ -32,6 +32,7 @@ import argparse
 import array
 import json
 import math
+import os
 import re
 import sqlite3
 import statistics
@@ -534,33 +535,49 @@ def run_probe(
             "embeddings_sqlite_footprint": benchmark_embeddings_sqlite(),
         }
 
-        # Lane 3: Optional real dense embeddings (local endpoint only; never fabricated)
+        # Lane 3: Optional live ``agents_memory.embeddings`` lane against a
+        # caller-supplied local OpenAI-compatible server. This intentionally
+        # exercises the production cache + provider gate + Lane-C RRF path,
+        # not a probe-side reimplementation.
         if embed_url and embed_model:
-            fids = list(corpus.doc_texts)
-            t_eb0 = time.perf_counter()
-            doc_vecs_list = _embed_via_http(embed_url, embed_model, [corpus.doc_texts[f] for f in fids])
-            embed_build_ms = round((time.perf_counter() - t_eb0) * 1000.0, 2)
-            doc_vecs = dict(zip(fids, doc_vecs_list))
+            patches = [
+                patch.object(store, "USER_MEMORY", corpus.root),
+                patch.object(store, "PROJECTS_MD", corpus.root / "PROJECTS.md"),
+                patch.object(index, "USER_MEMORY", corpus.root),
+                patch.object(index, "INDEX_DIR", index_dir),
+                patch.object(index, "FTS_DB", fts),
+                patch.dict(os.environ, {
+                    "AGENTS_MEMORY_EMBED_PROVIDER": "local-http",
+                    "AGENTS_MEMORY_EMBED_URL": embed_url,
+                    "AGENTS_MEMORY_EMBED_MODEL": embed_model,
+                }),
+            ]
+            for p in patches:
+                p.start()
             l3_hits: dict[str, list[dict[str, Any]]] = {}
             l3_lat: list[float] = []
-            for idx_i, case in enumerate(corpus.cases):
-                t0 = time.perf_counter()
-                qv = _embed_via_http(embed_url, embed_model, [case.query])[0]
-                v_lane = _cosine_dense(qv, doc_vecs, limit)
-                l3_hits[case.query] = rrf_fuse_by_file(
-                    [l1_hits[case.query], tfidf.search(case.query, limit=limit), v_lane],
-                    limit=limit,
-                )
-                l3_lat.append(l1_lat[idx_i] + (time.perf_counter() - t0) * 1000.0)
+            try:
+                t_eb0 = time.perf_counter()
+                index.search_hybrid(corpus.cases[0].query, semantic=True, db_path=fts, limit=limit)
+                embed_build_ms = round((time.perf_counter() - t_eb0) * 1000.0, 2)
+                for case in corpus.cases:
+                    t0 = time.perf_counter()
+                    raw = index.search_hybrid(case.query, semantic=True, db_path=fts, limit=limit)
+                    l3_hits[case.query] = [dict(h, file=str(h.get("id") or "")) for h in raw]
+                    l3_lat.append((time.perf_counter() - t0) * 1000.0)
+            finally:
+                for p in reversed(patches):
+                    p.stop()
             out["lane_3_fts5_tfidf_dense_rrf"] = {
                 "model": embed_model,
                 "embed_build_ms": embed_build_ms,
+                "cache": str(index_dir / "embeddings.sqlite"),
                 **evaluate(corpus, l3_hits, l3_lat, limit),
             }
         else:
             out["lane_3_fts5_tfidf_dense_rrf"] = {
                 "status": "unmeasured",
-                "reason": "no local embedding runtime configured (pass --embed-url and --embed-model to measure a local model without sending private memory to cloud APIs)",
+                "reason": "no local embedding runtime configured (pass --embed-url and --embed-model to measure the live embeddings.py lane against a local server without sending private memory to cloud APIs)",
             }
         return out
 

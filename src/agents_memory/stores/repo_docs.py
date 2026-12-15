@@ -34,9 +34,18 @@ def _terms(query: str) -> list[str]:
 class RepoDocsStore:
     kind = "repo-docs"
 
-    def __init__(self, repo_root: Path | str, name: str = "") -> None:
+    def __init__(
+        self,
+        repo_root: Path | str,
+        name: str = "",
+        *,
+        plane: str = "project",
+        project: str = "",
+    ) -> None:
         self.root = Path(repo_root)
         self.name = name or self.root.name
+        self.plane = plane
+        self.project = project
 
     def _files(self) -> list[Path]:
         out: list[Path] = []
@@ -44,7 +53,14 @@ class RepoDocsStore:
             out.extend(self.root.glob(pat))
         return sorted(set(p for p in out if p.is_file()))
 
-    def search(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+    def search(
+        self,
+        query: str,
+        limit: int = 20,
+        *,
+        since: str = "",
+        until: str = "",
+    ) -> list[dict[str, Any]]:
         q = query.lower().strip()
         terms = _terms(q)
         hits: list[tuple[float, dict[str, Any]]] = []
@@ -64,7 +80,19 @@ class RepoDocsStore:
                 score += sum(1.0 for t in terms if t in low)
                 if score > best_score:
                     best_score = score
-                    best = {"file": rel, "line": i, "text": line.strip()[:200]}
+                    slug = self.project or self.root.name
+                    best = {
+                        "id": f"repo-docs:{slug}/{rel}:{i}",
+                        "store": self.name,
+                        "source": "repo-docs",
+                        "plane": self.plane,
+                        "project": self.project,
+                        "file": rel,
+                        "line": i,
+                        "text": line.strip()[:200],
+                        "provenance": {"source": "repo-docs", "root": str(self.root)},
+                        "read_ref": f"repo-docs:{slug}/{rel}#L{i}",
+                    }
             if best is not None and best_score > 0:
                 hits.append((best_score, best))
         hits.sort(key=lambda x: -x[0])
@@ -74,6 +102,8 @@ class RepoDocsStore:
         return {
             "name": self.name,
             "kind": self.kind,
+            "plane": self.plane,
+            "project": self.project,
             "files": len(self._files()),
             "root": str(self.root),
         }

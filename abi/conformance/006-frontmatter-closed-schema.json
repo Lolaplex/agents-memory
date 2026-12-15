@@ -1,0 +1,8 @@
+{
+  "name": "frontmatter-closed-schema",
+  "steps": [
+    {"op": "lint_frontmatter", "content": "---\ntitle: Valid\nprovenance: agent\nrefs:\n  - user/notes/a.md\n---\n\n# Valid\n", "expect_valid": true},
+    {"op": "lint_frontmatter", "content": "---\ntitle: Invalid\nump_envelope: yes\n---\n\n# Invalid\n", "expect_valid": false},
+    {"op": "lint_frontmatter", "content": "---\ntitle: Invalid\nprovenance: robot\n---\n\n# Invalid\n", "expect_valid": false}
+  ]
+}

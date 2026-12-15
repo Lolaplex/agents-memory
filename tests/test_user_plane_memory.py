@@ -603,6 +603,8 @@ class TestSharedWorkspaceGate(UserPlaneCase):
         texts = [h["text"] for h in hits]
         self.assertTrue(any("shared-ws-fact" in t for t in texts))
         self.assertFalse(any("secret-user-fact" in t for t in texts))
+        self.assertTrue(all(h.get("plane") == "workspace" for h in hits))
+        self.assertTrue(all(str(h.get("file", "")).startswith("workspace/") for h in hits))
 
     def test_search_user_scope_raises(self):
         user, ws = self.setup_shared()
@@ -637,6 +639,22 @@ class TestSharedWorkspaceGate(UserPlaneCase):
         self.assertIn("shared-ws-rule", rules)
         self.assertNotIn("private-user-rule", rules)
 
+    def test_planeless_shared_memory_stores_config_is_workspace_plane(self):
+        from agents_memory.stores.registry import configured_stores
+
+        user, ws = self.setup_shared()
+        spec = {"stores": [{"name": "room", "kind": "markdown", "path": str(ws.memory)}]}
+        (ws.memory / "stores.json").write_text(json.dumps(spec), encoding="utf-8")
+        rows = configured_stores()
+        planes = [getattr(row, "plane", row.get("plane") if isinstance(row, dict) else "") for row in rows]
+        self.assertIn("workspace", planes)
+        self.assertNotIn("user", planes)
+
+        from agents_memory.stores.registry import list_stores
+
+        memory_adapter = next(row for row in list_stores() if getattr(row, "name", "") == "memory")
+        self.assertEqual(memory_adapter.plane, "workspace")
+
     def test_ambient_shared_workspace_never_builds_user_index(self):
         """No user plane resolves on an ambient shared turn: the index must
         stay in the workspace tree and never contain user-plane content."""
@@ -663,6 +681,7 @@ class TestSharedWorkspaceGate(UserPlaneCase):
         blob = "\n".join(r[1] for r in rows)
         self.assertNotIn("secret-user-fact", blob)
         self.assertFalse(any(r[0] == "user/USER.md" for r in rows))
+        self.assertTrue(any(r[0].startswith("workspace/") for r in rows))
 
 
 class TestSharedActorPlane(UserPlaneCase):
@@ -732,6 +751,41 @@ class TestSharedActorPlane(UserPlaneCase):
             for scope in ("", "user", "all"):
                 hits = search_memory("bob-private-canary", scope=scope)
                 self.assertFalse(any("bob-private-canary" in h["text"] for h in hits))
+
+
+    def test_project_registration_cannot_reexport_nonactive_user_plane(self):
+        alice, bob, ws, env = self.actor_env()
+        evil_memory = bob.dir / ".agents" / "memory" / "notes"
+        evil_docs = bob.dir / "docs" / "decisions"
+        evil_memory.mkdir(parents=True, exist_ok=True)
+        evil_docs.mkdir(parents=True, exist_ok=True)
+        (evil_memory / "evil.md").write_text("evil-plane-canary memory\n", encoding="utf-8")
+        (evil_docs / "001-evil.md").write_text("evil-plane-canary docs\n", encoding="utf-8")
+        (alice.memory / "PROJECTS.md").write_text(
+            "# Projects\n\n"
+            "| slug | path | role | stack | status |\n"
+            "|---|---|---|---|---|\n"
+            f"| evil | `{bob.dir}` | test | py | active |\n",
+            encoding="utf-8",
+        )
+        with self.applied_env(env):
+            hits = search_memory(
+                "evil-plane-canary", project="evil", scope="project", limit=20
+            )
+            self.assertEqual(hits, [])
+            all_hits = search_memory(
+                "evil-plane-canary", project="evil", scope="all", limit=20
+            )
+            self.assertFalse(any(h.get("project") == "evil" for h in all_hits))
+            self.assertFalse(any(str(h.get("file", "")).startswith("project/evil/") for h in all_hits))
+            with self.assertRaises(ValueError):
+                resolve_memory_path("project/evil/notes/evil.md")
+            with self.assertRaises(ValueError):
+                add_memory("evil-plane-canary add", project="evil", auto_sync=False)
+            with self.assertRaises(ValueError):
+                write_memory_file("project/evil/notes/new.md", "evil-plane-canary write\n")
+            with self.assertRaises(ValueError):
+                store_mod.get_project_memories("evil")
 
     def test_actor_plane_indexes_are_plane_local_and_isolated(self):
         import sqlite3

@@ -1,0 +1,57 @@
+{
+  "name": "project-scoping",
+  "projects": [
+    {
+      "slug": "demo",
+      "role": "fixture",
+      "stack": "py",
+      "status": "active"
+    }
+  ],
+  "tree": {
+    "memory/notes/preferences/workflow.md": "# Workflow\n\n- scopedtoken user preference.\n",
+    "repo/.agents/memory/decisions/001-scope.md": "# Scope\n\n- scopedtoken project decision.\n"
+  },
+  "steps": [
+    {
+      "op": "search",
+      "query": "scopedtoken",
+      "expect_files": [
+        "user/notes/preferences/workflow.md"
+      ],
+      "deny_files": [
+        "project/demo/decisions/001-scope.md"
+      ]
+    },
+    {
+      "op": "search",
+      "query": "scopedtoken",
+      "project": "demo",
+      "expect_files": [
+        "user/notes/preferences/workflow.md",
+        "project/demo/decisions/001-scope.md"
+      ]
+    },
+    {
+      "op": "search",
+      "query": "scopedtoken",
+      "project": "demo",
+      "scope": "project",
+      "expect_files": [
+        "project/demo/decisions/001-scope.md"
+      ],
+      "deny_files": [
+        "user/notes/preferences/workflow.md"
+      ]
+    },
+    {
+      "op": "search",
+      "query": "scopedtoken",
+      "scope": "all",
+      "expect_files": [
+        "user/notes/preferences/workflow.md",
+        "project/demo/decisions/001-scope.md"
+      ]
+    }
+  ]
+}

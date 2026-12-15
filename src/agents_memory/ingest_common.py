@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, List
 
 from . import store as _store
-from .store import _append_bullet, _read, _write
+from .store import _append_bullet, _memory_write_lock, _read, _write, _refuse_rejected_value
 
 
 def __getattr__(name: str):
@@ -279,31 +279,45 @@ def record_phase(source_id: str, phase: str, **fields: Any) -> None:
     save_state(state)
 
 
-def write_staging(source_id: str, label: str, lines: List[str]) -> Path:
+def write_staging(
+    source_id: str, label: str, lines: List[str], *, force: bool = False
+) -> Path:
     from .redact import redact_secrets
 
     path = staging_path(source_id)
     path.parent.mkdir(parents=True, exist_ok=True)
+    cleaned_lines: list[str] = []
+    for line in lines:
+        cleaned = redact_secrets(line).text
+        cleaned_lines.append(cleaned)
     header = staging_header(source_id, label)
     body = header
-    for line in lines:
-        body += f"- {redact_secrets(line).text}\n"
+    for line in cleaned_lines:
+        body += f"- {line}\n"
     if body == header:
         body += "- (none yet)\n"
-    _write(path, body)
+    with _memory_write_lock(path):
+        for line in cleaned_lines:
+            if line.strip():
+                _refuse_rejected_value(line, path, force=force)
+        _store._persist_memory_file(path, body)
     return path
 
 
-def append_staging_bullets(source_id: str, label: str, lines: List[str]) -> Path:
+def append_staging_bullets(
+    source_id: str, label: str, lines: List[str], *, force: bool = False
+) -> Path:
     path = staging_path(source_id)
     if not path.exists():
-        return write_staging(source_id, label, lines)
+        return write_staging(source_id, label, lines, force=force)
     from .redact import redact_secrets
 
     for line in lines:
         cleaned = redact_secrets(line.strip()).text
         if cleaned:
-            _append_bullet(path, cleaned)
+            with _memory_write_lock(path):
+                _refuse_rejected_value(cleaned, path, force=force)
+                _append_bullet(path, cleaned)
     return path
 
 
@@ -317,6 +331,7 @@ def write_entity_card(source: dict[str, Any], paths: List[Path], catalog_count: 
         f"id: {sid}\n"
         f"kind: {kind}\n"
         f"role: chat-source\n"
+        f"provenance: import\n"
         f"---\n\n"
         f"# {label}\n\n"
         f"**Kind:** `{kind}`  \n"
@@ -328,7 +343,7 @@ def write_entity_card(source: dict[str, Any], paths: List[Path], catalog_count: 
         f"Distill with MCP `add_memory`, then clear staging.\n"
     )
     dest = entity_path(sid)
-    _write(dest, body)
+    _store._persist_memory_file(dest, body)
     return dest
 
 

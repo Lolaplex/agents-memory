@@ -1,0 +1,12 @@
+{
+  "name": "staging-lifecycle",
+  "projects": [{"slug": "demo", "role": "fixture", "stack": "py", "status": "active"}],
+  "tree": {
+    "repo/.agents/memory/staging/captured.md": "# Captured\n\n- [inbox] temporary fact\n"
+  },
+  "steps": [
+    {"op": "assert_file", "path": "repo/.agents/memory/staging/captured.md", "contains": ["temporary fact"]},
+    {"op": "write_memory_file", "file": "project/demo/staging/captured.md", "content": "# Captured\n"},
+    {"op": "assert_file", "path": "repo/.agents/memory/staging/captured.md", "not_contains": ["temporary fact"]}
+  ]
+}

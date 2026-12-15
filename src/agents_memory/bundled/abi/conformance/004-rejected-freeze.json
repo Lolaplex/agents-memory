@@ -1,0 +1,10 @@
+{
+  "name": "rejected-freeze",
+  "projects": [{"slug": "demo", "role": "fixture", "stack": "py", "status": "active"}],
+  "steps": [
+    {"op": "add_memory", "text": "Plaintext tokens are forbidden", "args": {"kind": "rejected", "name": "001-plaintext-tokens", "project": "demo", "collection": "architecture"}},
+    {"op": "add_memory", "text": "Mutate rejection", "args": {"kind": "rejected", "name": "001-plaintext-tokens", "project": "demo", "collection": "architecture"}, "expect_error_contains": "frozen 'notes/rejected/'"},
+    {"op": "write_memory_file", "file": "project/demo/notes/rejected/architecture/001-plaintext-tokens.md", "content": "# mutated\n", "expect_error_contains": "frozen 'notes/rejected/'"},
+    {"op": "assert_file", "path": "repo/.agents/memory/notes/rejected/architecture/001-plaintext-tokens.md", "contains": ["Plaintext tokens are forbidden"], "not_contains": ["Mutate rejection"]}
+  ]
+}

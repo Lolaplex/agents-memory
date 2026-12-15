@@ -14,6 +14,13 @@ AGENTS.md is the instruction file. Sync splices a closed
 `<!-- agents-memory-sync -->` block; text outside the comments stays.
 CLAUDE.md is bound to AGENTS.md only when it has no text outside that block.
 
+Mutability contract: ``notes/rejected/`` is the sole freeze-policy signal.
+``status: rejected`` frontmatter is descriptive/linted metadata, never a
+bypassable write-policy side-channel. Public memory mutation paths must funnel
+through ``_persist_memory_file()`` (or explicitly perform its refusal checks)
+so verification, projection refusal, rejected freeze, indexing, and atomic
+write behavior cannot diverge.
+
 """
 
 from __future__ import annotations
@@ -38,6 +45,7 @@ except ImportError:
 
 from . import PACKAGE_DIR, ROOT
 from .receipt import MemoryReceipt, MemoryWriteVerificationError, verify_memory_write
+from .filelock import CrossProcessFileLock
 from .walksafe import _is_link_or_reparse, _walk_files
 
 
@@ -428,6 +436,55 @@ def memory_store(workspace: "Workspace | None" = None) -> MemoryStore:
     return cached
 
 
+def _planeless_shared_workspace(ms: MemoryStore) -> bool:
+    return bool(
+        Workspace is not None
+        and isinstance(ms.ws, Workspace)
+        and ms.is_shared_workspace
+        and ms.user_plane is None
+    )
+
+
+def path_in_nonactive_user_plane(path: Path, ms: MemoryStore | None = None) -> bool:
+    """True when ``path`` resolves inside any non-active host user plane.
+
+    User-plane directories are private security boundaries, not convenient
+    project checkout locations. Project registrations or store configs must
+    never become a side channel that re-exports another human's plane.
+    """
+    ms = ms or memory_store()
+    users_root = getattr(getattr(ms.ws, "host", None), "users_dir", None)
+    if users_root is None:
+        return False
+    try:
+        users_res = Path(users_root).resolve()
+        target = Path(path).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return False
+    try:
+        if not target.is_relative_to(users_res):
+            return False
+    except ValueError:
+        return False
+    active = getattr(ms, "user_plane", None)
+    if active is not None:
+        try:
+            active_root = Path(active.dir).resolve()
+            if target.is_relative_to(active_root):
+                return False
+        except (OSError, RuntimeError, ValueError):
+            pass
+    return True
+
+
+def assert_project_plane_accessible(project: "Project") -> None:
+    """Refuse project memory/repo access when rooted in a non-active user plane."""
+    if path_in_nonactive_user_plane(project.memory_dir) or path_in_nonactive_user_plane(project.path_obj):
+        raise ValueError(
+            f"project '{project.slug}' is inside a non-active user plane and is not memory-accessible"
+        )
+
+
 # Deprecated import-time constants. Accessed through module __getattr__ so each
 # read resolves the current env workspace instead of freezing one at import.
 _STORE_ATTRS = {
@@ -696,6 +753,55 @@ def _expected_persisted_text(content: str) -> str:
     return content if content.endswith("\n") else content + "\n"
 
 
+def _memory_root_for_path(path: Path) -> Path | None:
+    """The memory plane root containing ``path`` (user/workspace/project)."""
+    try:
+        target = path.resolve()
+    except OSError:
+        target = path.absolute()
+    roots: list[Path] = []
+    try:
+        ms = memory_store()
+        roots.extend([Path(_attr("USER_MEMORY")), ms.workspace_memory])
+    except Exception:
+        pass
+    try:
+        roots.extend(p.memory_dir for p in parse_projects())
+    except Exception:
+        pass
+    best: Path | None = None
+    for root in roots:
+        try:
+            root_res = root.resolve()
+            target.relative_to(root_res)
+        except (OSError, ValueError):
+            continue
+        if best is None or len(str(root_res)) > len(str(best)):
+            best = root_res
+    return best
+
+
+def _memory_write_lock_path(path: Path) -> Path:
+    """Plane-local write lock for ``path``; adjacent hidden lock as fallback."""
+    root = _memory_root_for_path(path)
+    if root is not None:
+        index_dir = root / ".index"
+        index_dir.mkdir(parents=True, exist_ok=True)
+        gi = index_dir / ".gitignore"
+        if not gi.exists():
+            try:
+                gi.write_text("*\n", encoding="utf-8")
+            except OSError:
+                pass
+        return index_dir / ".write.lock"
+    return path.with_name(f".{path.name}.lock")
+
+
+def _memory_write_lock(path: Path) -> CrossProcessFileLock:
+    """Advisory cross-process lock held across a whole read-modify-write."""
+    return CrossProcessFileLock(_memory_write_lock_path(path))
+
+
 def _is_rejected_note_path(path: Path) -> bool:
     """True for memory files below ``notes/rejected`` or a root ``rejected`` tree."""
     parts = [part.lower() for part in path.parts]
@@ -731,6 +837,98 @@ def _refuse_frozen_rejected_write(path: Path, operation: str = "modify") -> None
     raise ValueError(
         f"Cannot {operation} existing '{fid}' under frozen 'notes/rejected/'. "
         "Rejected notes are immutable; create a new rejected note instead."
+    )
+
+
+def normalize_memory_bullet(text: str) -> str:
+    """Canonical comparison form for memory bullets and short fact bodies.
+
+    Case, Unicode compatibility form, list markers, punctuation, and repeated
+    whitespace are intentionally insignificant. Equality after this transform
+    is strict; containment is not used because it creates false refusals.
+    """
+    import unicodedata
+
+    value = unicodedata.normalize("NFKC", text or "").strip().casefold()
+    value = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", value)
+    value = re.sub(r"[^\w]+", " ", value, flags=re.UNICODE)
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def iter_rejected_bullet_refs(root: Path) -> list[tuple[str, Path, int, str]]:
+    """Normalized bullet/body values under one plane's rejected trees.
+
+    Returns ``(normalized, path, line_number, source_line)``. Frontmatter and
+    headings are not facts; bullet lines and paragraph first lines are.
+    """
+    rows: list[tuple[str, Path, int, str]] = []
+    seen: set[Path] = set()
+    for base in (root / "notes" / "rejected", root / "rejected"):
+        if not base.is_dir():
+            continue
+        for path in sorted(_walk_files(base, ".md")):
+            try:
+                key = path.resolve()
+            except OSError:
+                key = path.absolute()
+            if key in seen or not path.is_file():
+                continue
+            seen.add(key)
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            in_frontmatter = bool(lines and lines[0].strip() == "---")
+            for line_no, line in enumerate(lines, 1):
+                stripped = line.strip()
+                if line_no == 1 and stripped == "---":
+                    continue
+                if in_frontmatter:
+                    if line_no > 1 and stripped == "---":
+                        in_frontmatter = False
+                    continue
+                if not stripped or stripped.startswith("#") or stripped in {"---", "```"}:
+                    continue
+                is_bullet = stripped.startswith(("- ", "* ", "+ ")) or bool(
+                    re.match(r"^\d+[.)]\s+", stripped)
+                )
+                if not is_bullet and " " not in stripped:
+                    continue
+                norm = normalize_memory_bullet(stripped)
+                if norm:
+                    rows.append((norm, path, line_no, stripped))
+    return rows
+
+
+def rejected_value_match(
+    fact: str, target_path: Path
+) -> tuple[Path, int, str] | None:
+    """First rejected-note match for ``fact`` in ``target_path``'s plane."""
+    norm = normalize_memory_bullet(fact)
+    if not norm:
+        return None
+    root = _memory_root_for_path(target_path)
+    if root is None:
+        return None
+    for value, path, line_no, source_line in iter_rejected_bullet_refs(root):
+        if value == norm:
+            return path, line_no, source_line
+    return None
+
+
+def _refuse_rejected_value(fact: str, target_path: Path, *, force: bool = False) -> None:
+    """Fail loudly when a fact was already rejected in the target plane."""
+    if force:
+        return
+    match = rejected_value_match(fact, target_path)
+    if match is None:
+        return
+    path, line_no, source_line = match
+    fid = file_id(path)
+    raise ValueError(
+        f"Refused: normalized bullet already exists in rejected memory at "
+        f"'{fid}:{line_no}' ({source_line[:120]!r}). Rejected facts are not "
+        "re-added silently; pass force=True only for an explicit reconsideration."
     )
 
 
@@ -1673,7 +1871,9 @@ def write_projects(projects: List[Project]) -> None:
         for p in projects
     ]
     rendered = render_projects_table(cleaned)
-    _write(_attr("PROJECTS_MD"), rendered)
+    path = _attr("PROJECTS_MD")
+    with _memory_write_lock(path):
+        _persist_memory_file(path, rendered)
 
 
 def _looks_like_project(path: Path) -> bool:
@@ -1979,6 +2179,7 @@ def stub_project_md(p: Project) -> str:
         f"role: {p.role}\n"
         f"stack: {p.stack}\n"
         f"status: {p.status}\n"
+        f"provenance: agent\n"
         f"---\n\n"
         f"# {p.slug}\n\n"
         f"{p.role} · `{p.stack}` · {p.status}\n\n"
@@ -2010,6 +2211,7 @@ def ensure_repo_agents_gitignored(repo: Path) -> None:
 
 
 def ensure_project_file(p: Project, overwrite_empty: bool = False) -> None:
+    assert_project_plane_accessible(p)
     if is_engine_repo(p.path_obj):
         p.user_link_path.parent.mkdir(parents=True, exist_ok=True)
         if overwrite_empty or not p.user_link_path.exists():
@@ -2039,10 +2241,11 @@ def register_project(
 ) -> Project:
     slug = slug.strip()
     path = str(Path(path).expanduser().resolve())
+    p = Project(slug=slug, path=path, role=role, stack=stack, status=status)
+    assert_project_plane_accessible(p)
     save_host_path(slug, path)
     projects = parse_projects()
     existing = {p.slug: p for p in projects}
-    p = Project(slug=slug, path=path, role=role, stack=stack, status=status)
     existing[slug] = p
     write_projects(list(existing.values()))
     ensure_project_file(p)
@@ -2530,7 +2733,7 @@ def line_content_hash(text: str) -> str:
 def file_id(path: Path) -> str:
     path = path.resolve()
     ms = memory_store()
-    if ms.has_split_user_plane:
+    if ms.has_split_user_plane or _planeless_shared_workspace(ms):
         try:
             rel = path.relative_to(ms.workspace_memory.resolve())
             return f"workspace/{rel.as_posix()}"
@@ -2603,27 +2806,26 @@ def resolve_memory_path(rel: str) -> Path:
     if raw.is_absolute() or rel.startswith("/"):
         target = raw.resolve()
         ms = memory_store()
-        if ms.is_shared_workspace:
-            # Zero-exception privacy gate: an ambient shared turn denies all
-            # user planes; an actor turn admits exactly its own plane.
-            users_root = getattr(ms.ws.host, "users_dir", None)
-            if users_root is not None:
-                try:
-                    users_root_res = Path(users_root).resolve()
-                except OSError:
-                    users_root_res = Path(users_root).absolute()
-                if target.is_relative_to(users_root_res):
-                    allowed = False
-                    if ms.user_plane is not None:
-                        try:
-                            actor_root = ms.user_plane.dir.resolve()
-                        except OSError:
-                            actor_root = None
-                        allowed = actor_root is not None and target.is_relative_to(actor_root)
-                    if not allowed:
-                        raise ValueError(
-                            f"memory path {rel!r} escapes every store root"
-                        )
+        # Zero-exception privacy gate: the active user plane is the only
+        # user plane this process may resolve. Ambient shared turns have none.
+        users_root = getattr(ms.ws.host, "users_dir", None)
+        if users_root is not None:
+            try:
+                users_root_res = Path(users_root).resolve()
+            except OSError:
+                users_root_res = Path(users_root).absolute()
+            if target.is_relative_to(users_root_res):
+                allowed = False
+                if ms.user_plane is not None:
+                    try:
+                        actor_root = ms.user_plane.dir.resolve()
+                    except OSError:
+                        actor_root = None
+                    allowed = actor_root is not None and target.is_relative_to(actor_root)
+                if not allowed:
+                    raise ValueError(
+                        f"memory path {rel!r} escapes every store root"
+                    )
         bases = [_attr("USER_MEMORY"), _attr("AGENTS_RULES")]
         if ms.has_split_user_plane:
             bases.extend([ms.workspace_memory, ms.workspace_rules])
@@ -2696,6 +2898,7 @@ def resolve_memory_path(rel: str) -> Path:
         p = projects_by_slug().get(slug)
         if not p:
             raise FileNotFoundError(rel)
+        assert_project_plane_accessible(p)
         if not inner:
             return p.detail_path
         return _confine(p.memory_dir, inner, f"project/{slug}")
@@ -2706,6 +2909,7 @@ def resolve_memory_path(rel: str) -> Path:
         slug = Path(rel).stem
         p = projects_by_slug().get(slug)
         if p:
+            assert_project_plane_accessible(p)
             return p.detail_path
     if "/" in rel or "." in rel:
         return legacy
@@ -2773,6 +2977,63 @@ def read_memory_file(file_id_or_path: str) -> str:
     return _read(path)
 
 
+def _frontmatter_fence(lines: List[str]) -> int:
+    """Closing fence index for a frontmatter block, or -1."""
+    if not lines or lines[0].strip() != "---":
+        return -1
+    for idx in range(1, min(len(lines), 200)):
+        if lines[idx].strip() == "---":
+            return idx
+    return -1
+
+
+def _with_created_frontmatter_provenance(content: str, provenance: str = "agent") -> str:
+    """Add provenance to a newly created fenced file when absent."""
+    lines = content.splitlines()
+    closing = _frontmatter_fence(lines)
+    if closing < 0:
+        return content
+    for line in lines[1:closing]:
+        if re.match(r"^\s*provenance\s*:", line):
+            return content
+    lines.insert(closing, f"provenance: {provenance}")
+    return "\n".join(lines) + ("\n" if content.endswith("\n") else "")
+
+
+def _with_preserved_frontmatter_pins(previous: str, content: str) -> str:
+    """Carry pin/provenance scalars forward when an edit omits them.
+
+    Recompiles and agent rewrites must not silently drop human pin metadata.
+    An explicitly supplied new value remains authoritative: this is pin
+    preservation, not a freeze on legitimate rechecking or provenance updates.
+    """
+    pin_keys = ("provenance", "pin_kind", "checked_at")
+    old_lines = previous.splitlines()
+    new_lines = content.splitlines()
+    old_close = _frontmatter_fence(old_lines)
+    new_close = _frontmatter_fence(new_lines)
+    if old_close < 0 or new_close < 0:
+        return content
+    present = {
+        key
+        for key in pin_keys
+        if any(re.match(rf"^\s*{re.escape(key)}\s*:", line) for line in new_lines[1:new_close])
+    }
+    carry = []
+    for key in pin_keys:
+        if key in present:
+            continue
+        for line in old_lines[1:old_close]:
+            if re.match(rf"^\s*{re.escape(key)}\s*:", line):
+                carry.append(line)
+                break
+    if not carry:
+        return content
+    for offset, line in enumerate(carry):
+        new_lines.insert(new_close + offset, line)
+    return "\n".join(new_lines) + ("\n" if content.endswith("\n") else "")
+
+
 def write_memory_file(
     file_id_or_path: str,
     content: str,
@@ -2803,8 +3064,16 @@ def write_memory_file(
     path = resolve_memory_path(file_id_or_path)
     _refuse_rules_write(path)
     _refuse_frozen_rejected_write(path, "overwrite")
-    previous = _read(path) if path.is_file() else ""
-    receipt = _persist_memory_file(path, content)
+    with _memory_write_lock(path):
+        existed = path.is_file()
+        previous = _read(path) if existed else ""
+        write_content = (
+            _with_created_frontmatter_provenance(content)
+            if not existed and path.suffix.lower() == ".md"
+            else _with_preserved_frontmatter_pins(previous, content)
+        )
+        receipt = _persist_memory_file(path, write_content)
+        content = write_content
     receipt.secrets_redacted = red.count
     _note_memory_write(path, previous, content)
     clear_memory_cache()
@@ -2867,7 +3136,12 @@ def iter_user_memory_files() -> List[Path]:
     """Markdown under the user-plane memory (``<ws>/memory`` when unsplit).
 
     Uses the module-attr resolution chain so patched test/debug overrides
-    win, exactly like the legacy user store."""
+    win, exactly like the legacy user store. Planeless shared turns have no
+    user corpus at all; their fallback ``USER_MEMORY`` path is workspace
+    memory and must not be relabeled as private user memory."""
+    ms = memory_store()
+    if _planeless_shared_workspace(ms):
+        return []
     return [
         p
         for p in _markdown_under(_attr("USER_MEMORY"))
@@ -2876,10 +3150,10 @@ def iter_user_memory_files() -> List[Path]:
 
 
 def iter_workspace_memory_files() -> List[Path]:
-    """Markdown strictly under ``<ws>/memory`` — empty when unsplit (the
+    """Markdown strictly under ``<ws>/memory`` — empty when unsplit solo (the
     workspace memory IS the user memory on unmigrated hosts)."""
     ms = memory_store()
-    if not ms.has_split_user_plane:
+    if not ms.has_split_user_plane and not _planeless_shared_workspace(ms):
         return []
     return [
         p
@@ -2895,6 +3169,8 @@ def iter_project_memory_files(slug: str = "") -> List[Path]:
     files: List[Path] = []
     for p in parse_projects():
         if slug and p.slug != slug:
+            continue
+        if path_in_nonactive_user_plane(p.memory_dir):
             continue
         if p.path_obj.is_dir():
             folder = p.path_obj / ".agents" / "memory"
@@ -3029,13 +3305,28 @@ def _read_cached_lines(path: Path) -> List[str]:
     return lines
 
 
+def _memory_hit_plane(ident: str) -> tuple[str, str]:
+    head, _, rest = ident.partition("/")
+    if head == "project":
+        return "project", rest.partition("/")[0]
+    if head == "workspace":
+        return "workspace", ""
+    return "user", ""
+
+
 def _line_search_hit(ident: str, line_no: int, text: str) -> dict[str, Any]:
     clean = text.strip()
+    plane, project = _memory_hit_plane(ident)
     return {
         "id": f"{ident}:{line_no}#{line_content_hash(clean)}",
         "file": ident,
         "line": line_no,
         "text": clean,
+        "source": "memory",
+        "store": "memory",
+        "plane": plane,
+        "project": project,
+        "provenance": {"source": "memory-markdown"},
     }
 
 
@@ -3094,8 +3385,13 @@ def _fts_file_hit(fid: str, query: str) -> Optional[dict[str, Any]]:
 
 def _scoped_search_files(ms: MemoryStore, scope: str, token: str) -> List[Path]:
     """File set for one search: scope-aware plane union with dedupe."""
-    if not ms.has_split_user_plane:
-        # Unmigrated host: legacy behavior for every scope.
+    if not ms.has_split_user_plane and not _planeless_shared_workspace(ms):
+        # Unmigrated solo hosts have no separate workspace corpus, but project
+        # scope is still strict and scope=all still includes every legal plane.
+        if scope == "project":
+            return iter_project_memory_files(token)
+        if scope == "all":
+            return iter_user_memory_files() + iter_project_memory_files("")
         return iter_memory_files(project=token)
     seen: set[str] = set()
     out: List[Path] = []
@@ -3149,7 +3445,7 @@ def _bulk_memory_file_ids(paths: List[Path], ms: MemoryStore) -> List[str]:
     except OSError:
         user_root = lexical_user_root.absolute()
     workspace_root: Path | None = None
-    if ms.has_split_user_plane:
+    if ms.has_split_user_plane or _planeless_shared_workspace(ms):
         try:
             workspace_root = ms.workspace_memory.resolve()
         except OSError:
@@ -3246,26 +3542,30 @@ def _fts_doc_allowed(fid: str, scope: str, token: str) -> bool:
     return allowed
 
 
-def _merge_configured_store_hits(
-    query: str, memory_hits: List[dict[str, Any]], limit: int
+def _merge_plane_store_hits(
+    query: str,
+    memory_hits: List[dict[str, Any]],
+    limit: int,
+    *,
+    scope: str,
+    project: str,
 ) -> List[dict[str, Any]]:
-    """RRF-fuse configured non-memory stores behind unscoped search_memory.
-
-    This is the deliberate wire-up for the stores/ seam: it activates only
-    when the user created ``<memory>/stores.json``. The built-in markdown store
-    is not re-searched here (it delegates back to search_memory); the native
-    hits above are its ranked lane.
-    """
-    mem_root = Path(_attr("USER_MEMORY"))
-    if not (mem_root / "stores.json").is_file():
-        return memory_hits
+    """Level-2 RRF fusion across memory and legally visible plane sources."""
     try:
+        from .stores.registry import user_plane_legally_visible
         from .stores.search import extra_store_rankings, rrf_merge
 
-        extra_rankings, rows = extra_store_rankings(query, limit=limit)
+        ms = memory_store()
+        extra_rankings, rows = extra_store_rankings(
+            query,
+            limit=limit,
+            scope=scope,
+            project=project,
+            user_visible=user_plane_legally_visible(ms),
+        )
     except Exception as exc:
         print(
-            "agents-memory: configured store fan-out unavailable; using memory only "
+            "agents-memory: source fan-out unavailable; using memory only "
             f"({type(exc).__name__}: {exc})",
             file=sys.stderr,
         )
@@ -3297,9 +3597,12 @@ def search_memory(
     ``"project"``/``"all"``. Shared workspaces never touch the user plane —
     an explicit ``scope="user"`` there raises ``PermissionError``.
 
-    With the unscoped default only, stores configured in ``stores.json`` are
-    fused into the result through the stores/ RRF fan-out. Plane- or
-    project-scoped searches deliberately stay memory-plane pure.
+    When ``include_stores`` is true, automatic plane sources (workspace
+    traces/docs, registered-project repo docs) and legally visible configured
+    stores fuse with the unified memory ranking through cross-store RRF.
+    Plane isolation still applies: user scope never activates another user's
+    plane, workspace scope stays on workspace sources, and project scope is
+    bound to registered project slugs.
     """
     scope = (scope or "").strip().lower()
     if scope not in _SEARCH_SCOPES:
@@ -3417,8 +3720,8 @@ def search_memory(
                 break
             hits.append(hit)
 
-    if include_stores and scope == "" and not token:
-        hits = _merge_configured_store_hits(query, hits, limit)
+    if include_stores:
+        hits = _merge_plane_store_hits(query, hits, limit, scope=scope, project=token)
 
     return hits[:limit]
 
@@ -3633,27 +3936,28 @@ def _already_has_fact(text: str, fact: str) -> bool:
 
 
 def _append_bullet(path: Path, fact: str) -> MemoryReceipt:
-    bullet = fact if fact.lstrip().startswith("- ") else f"- {fact}"
-    if not path.exists():
-        header = (
-            STAGING_HEADER
-            if path.parent.name == "staging"
-            else f"# {_heading_from_stem(path.stem)}\n"
-        )
-        receipt = _persist_memory_file(path, f"{header}\n{bullet}\n")
+    with _memory_write_lock(path):
+        bullet = fact if fact.lstrip().startswith("- ") else f"- {fact}"
+        if not path.exists():
+            header = (
+                STAGING_HEADER
+                if path.parent.name == "staging"
+                else f"# {_heading_from_stem(path.stem)}\n"
+            )
+            receipt = _persist_memory_file(path, f"{header}\n{bullet}\n")
+            _note_bullet_write(path, bullet)
+            return receipt
+        text = _read(path)
+        if _already_has_fact(text, fact):
+            receipt = verify_memory_write(path, text, file_id=file_id(path))
+            _note_bullet_write(path, bullet)
+            return receipt
+        body = text.rstrip()
+        if body and not body.splitlines()[-1].lstrip().startswith("- "):
+            body += "\n"
+        receipt = _persist_memory_file(path, body + f"\n{bullet}\n")
         _note_bullet_write(path, bullet)
         return receipt
-    text = _read(path)
-    if _already_has_fact(text, fact):
-        receipt = verify_memory_write(path, text, file_id=file_id(path))
-        _note_bullet_write(path, bullet)
-        return receipt
-    body = text.rstrip()
-    if body and not body.splitlines()[-1].lstrip().startswith("- "):
-        body += "\n"
-    receipt = _persist_memory_file(path, body + f"\n{bullet}\n")
-    _note_bullet_write(path, bullet)
-    return receipt
 
 
 def _note_bullet_write(path: Path, bullet: str) -> None:
@@ -3661,24 +3965,25 @@ def _note_bullet_write(path: Path, bullet: str) -> None:
 
 
 def _append_repo_captured(path: Path, fact: str) -> MemoryReceipt:
-    text = _read(path) if path.is_file() else ""
-    if path.is_file() and _already_has_fact(text, fact):
-        return verify_memory_write(path, text, file_id=file_id(path))
-    if "## Captured" not in text:
-        text = text.rstrip() + "\n\n## Captured\n\n"
-    lines = [ln for ln in text.splitlines() if ln.strip() != "- (none yet)"]
-    if not any(ln.strip() == "## Captured" for ln in lines):
-        lines.extend(["", "## Captured", ""])
-    out: List[str] = []
-    inserted = False
-    for ln in lines:
-        out.append(ln)
-        if not inserted and ln.strip() == "## Captured":
+    with _memory_write_lock(path):
+        text = _read(path) if path.is_file() else ""
+        if path.is_file() and _already_has_fact(text, fact):
+            return verify_memory_write(path, text, file_id=file_id(path))
+        if "## Captured" not in text:
+            text = text.rstrip() + "\n\n## Captured\n\n"
+        lines = [ln for ln in text.splitlines() if ln.strip() != "- (none yet)"]
+        if not any(ln.strip() == "## Captured" for ln in lines):
+            lines.extend(["", "## Captured", ""])
+        out: List[str] = []
+        inserted = False
+        for ln in lines:
+            out.append(ln)
+            if not inserted and ln.strip() == "## Captured":
+                out.append(f"- {fact}")
+                inserted = True
+        if not inserted:
             out.append(f"- {fact}")
-            inserted = True
-    if not inserted:
-        out.append(f"- {fact}")
-    return _persist_memory_file(path, "\n".join(out))
+        return _persist_memory_file(path, "\n".join(out))
 
 
 def add_memory(
@@ -3689,6 +3994,7 @@ def add_memory(
     collection: str = "",
     auto_sync: Optional[bool] = None,
     scope: str = "",
+    force: bool = False,
 ) -> MemoryReceipt:
     """File a durable fact. kind+name → taxonomy; project= alone → facts.md (direct fact).
 
@@ -3727,17 +4033,19 @@ def add_memory(
         base_dir=base_dir,
     )
     _refuse_rules_write(path)
-    existed = path.exists()
-    if existed:
-        _refuse_frozen_rejected_write(path, "append to")
-    k = (kind or "").strip().lower()
-    if k in REVISE_IN_PLACE_KINDS and existed:
-        fid = file_id(path)
-        raise ValueError(
-            f"Cannot append to existing '{fid}' for revise-in-place kind '{k}'. "
-            f"Revise this file in place using write_memory_file(file_id='{fid}', content=...)."
-        )
-    loc = _append_bullet(path, fact)
+    with _memory_write_lock(path):
+        _refuse_rejected_value(fact, path, force=force)
+        existed = path.exists()
+        if existed:
+            _refuse_frozen_rejected_write(path, "append to")
+        k = (kind or "").strip().lower()
+        if k in REVISE_IN_PLACE_KINDS and existed:
+            fid = file_id(path)
+            raise ValueError(
+                f"Cannot append to existing '{fid}' for revise-in-place kind '{k}'. "
+                f"Revise this file in place using write_memory_file(file_id='{fid}', content=...)."
+            )
+        loc = _append_bullet(path, fact)
     loc.secrets_redacted = red.count
     clear_memory_cache()
     if auto_sync:
@@ -3786,6 +4094,7 @@ def get_project_memories(project: str, max_tokens: int = PROJECT_MEMORY_TOKEN_BU
     p = projects_by_slug().get(project)
     if not p:
         return f"Unknown project '{project}'. See PROJECTS.md."
+    assert_project_plane_accessible(p)
     try:
         budget = int(max_tokens)
     except (TypeError, ValueError):
@@ -3855,27 +4164,29 @@ def bundle_key_for_path(path: Path) -> str:
 
 def record_local_deletion(rel_path: str) -> None:
     """Record a deleted file path in .deleted.json and ~/.agents/.tombstones.json."""
-    clean = str(rel_path).replace("\\", "/").strip().lstrip("/")
+    clean = str(rel_path).replace('\\', "/").strip().lstrip("/")
     if not clean:
         return
     log_file = _deleted_log_file()
-    existing = load_local_deletions()
-    if clean not in existing:
-        existing.append(clean)
-        log_file.parent.mkdir(parents=True, exist_ok=True)
-        log_file.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+    with _memory_write_lock(log_file):
+        existing = load_local_deletions()
+        if clean not in existing:
+            existing.append(clean)
+            log_file.parent.mkdir(parents=True, exist_ok=True)
+            log_file.write_text(json.dumps(existing, indent=2), encoding="utf-8")
     try:
         t_path = _sync_tombstone_file()
-        data: dict[str, Any] = {"version": 1, "files": {}, "prefixes": {}, "bullets": {}}
-        if t_path.is_file():
-            loaded = json.loads(t_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                data.update(loaded)
-        files = data.setdefault("files", {})
-        wire_key = clean if clean.startswith("memory/") else f"memory/{clean}"
-        files[wire_key] = _now_utc_iso()
-        t_path.parent.mkdir(parents=True, exist_ok=True)
-        t_path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        with _memory_write_lock(t_path):
+            data: dict[str, Any] = {"version": 1, "files": {}, "prefixes": {}, "bullets": {}}
+            if t_path.is_file():
+                loaded = json.loads(t_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data.update(loaded)
+            files = data.setdefault("files", {})
+            wire_key = clean if clean.startswith("memory/") else f"memory/{clean}"
+            files[wire_key] = _now_utc_iso()
+            t_path.parent.mkdir(parents=True, exist_ok=True)
+            t_path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     except Exception:
         pass
 
@@ -3900,13 +4211,14 @@ def clear_acknowledged_deletions(acknowledged: list[str]) -> None:
     if not log_file.is_file():
         return
     try:
-        data = json.loads(log_file.read_text(encoding="utf-8"))
-        if isinstance(data, list):
-            rem = [p for p in data if p not in acknowledged]
-            if rem:
-                log_file.write_text(json.dumps(rem, indent=2), encoding="utf-8")
-            else:
-                log_file.unlink(missing_ok=True)
+        with _memory_write_lock(log_file):
+            data = json.loads(log_file.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                rem = [p for p in data if p not in acknowledged]
+                if rem:
+                    log_file.write_text(json.dumps(rem, indent=2), encoding="utf-8")
+                else:
+                    log_file.unlink(missing_ok=True)
     except Exception:
         log_file.unlink(missing_ok=True)
 
@@ -3980,7 +4292,10 @@ def delete_memory_file(file_id_or_path: str, auto_sync: Optional[bool] = None) -
             except ValueError:
                 pass
 
-    path.unlink()
+    with _memory_write_lock(path):
+        if not path.is_file():
+            raise FileNotFoundError(f"Memory file not found: {file_id_or_path}")
+        path.unlink()
     _index_remove(doc_id)
     clear_memory_cache()
     if auto_sync:
@@ -4028,36 +4343,37 @@ def delete_memory(memory_id: str, auto_sync: Optional[bool] = None) -> str:
         raise FileNotFoundError(rel)
     _refuse_rules_write(path)
 
-    lines = _read(path).splitlines()
-    if not lines:
-        raise IndexError(f"Memory file '{rel}' is empty")
+    with _memory_write_lock(path):
+        lines = _read(path).splitlines()
+        if not lines:
+            raise IndexError(f"Memory file '{rel}' is empty")
 
-    target_idx = None
-    if hash_anchor:
-        # Fast path: check if hinted line_no matches the hash anchor
-        if 1 <= line_no <= len(lines) and line_content_hash(lines[line_no - 1]) == hash_anchor:
-            target_idx = line_no - 1
-        else:
-            # Line shifted due to previous deletes or edits: scan for matching content hash
-            matches = [
-                idx for idx, l in enumerate(lines) if line_content_hash(l) == hash_anchor
-            ]
-            if matches:
-                # If multiple identical lines, pick closest to line_no - 1
-                target_idx = min(
-                    matches, key=lambda idx: abs(idx - (line_no - 1 if line_no > 0 else 0))
-                )
+        target_idx = None
+        if hash_anchor:
+            # Fast path: check if hinted line_no matches the hash anchor
+            if 1 <= line_no <= len(lines) and line_content_hash(lines[line_no - 1]) == hash_anchor:
+                target_idx = line_no - 1
             else:
-                raise ValueError(
-                    f"Content hash '#{hash_anchor}' not found in '{rel}' (already deleted or modified)"
-                )
-    else:
-        if line_no < 1 or line_no > len(lines):
-            raise IndexError(memory_id)
-        target_idx = line_no - 1
+                # Line shifted due to previous deletes or edits: scan for matching content hash
+                matches = [
+                    idx for idx, l in enumerate(lines) if line_content_hash(l) == hash_anchor
+                ]
+                if matches:
+                    # If multiple identical lines, pick closest to line_no - 1
+                    target_idx = min(
+                        matches, key=lambda idx: abs(idx - (line_no - 1 if line_no > 0 else 0))
+                    )
+                else:
+                    raise ValueError(
+                        f"Content hash '#{hash_anchor}' not found in '{rel}' (already deleted or modified)"
+                    )
+        else:
+            if line_no < 1 or line_no > len(lines):
+                raise IndexError(memory_id)
+            target_idx = line_no - 1
 
-    removed = lines.pop(target_idx)
-    _persist_memory_file(path, "\n".join(lines))
+        removed = lines.pop(target_idx)
+        _persist_memory_file(path, "\n".join(lines))
     _note_removed_line(path, removed)
     clear_memory_cache()
     if auto_sync:
@@ -4071,17 +4387,18 @@ def _note_removed_line(path: Path, line: str) -> None:
         return
     try:
         t_path = _sync_tombstone_file()
-        data: dict[str, Any] = {"version": 1, "files": {}, "prefixes": {}, "bullets": {}}
-        if t_path.is_file():
-            loaded = json.loads(t_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                data.update(loaded)
-        bullets = data.setdefault("bullets", {})
-        wire_key = key if key.startswith("memory/") else f"memory/{key}"
-        norm = re.sub(r"\s+", " ", line.strip())
-        bullets.setdefault(wire_key, {})[norm] = _now_utc_iso()
-        t_path.parent.mkdir(parents=True, exist_ok=True)
-        t_path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        with _memory_write_lock(t_path):
+            data: dict[str, Any] = {"version": 1, "files": {}, "prefixes": {}, "bullets": {}}
+            if t_path.is_file():
+                loaded = json.loads(t_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data.update(loaded)
+            bullets = data.setdefault("bullets", {})
+            wire_key = key if key.startswith("memory/") else f"memory/{key}"
+            norm = re.sub(r"\s+", " ", line.strip())
+            bullets.setdefault(wire_key, {})[norm] = _now_utc_iso()
+            t_path.parent.mkdir(parents=True, exist_ok=True)
+            t_path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     except Exception:
         pass
 
@@ -4099,7 +4416,7 @@ def remove_staging_bullet(
         candidate_paths.append(resolve_memory_path(source_path))
     if project:
         p = projects_by_slug().get(project)
-        if p:
+        if p and not path_in_nonactive_user_plane(p.memory_dir):
             candidate_paths.append(p.memory_dir / "staging" / "captured.md")
             candidate_paths.append(p.memory_dir / "staging" / "from-chats.md")
 
@@ -4118,6 +4435,8 @@ def remove_staging_bullet(
                 candidate_paths.append(f)
 
     for p in parse_projects():
+        if path_in_nonactive_user_plane(p.memory_dir):
+            continue
         if p.memory_dir.is_dir():
             p_staging = p.memory_dir / "staging"
             if p_staging.is_dir():
@@ -4128,30 +4447,31 @@ def remove_staging_bullet(
     for path in candidate_paths:
         if not path.is_file():
             continue
-        lines = _read(path).splitlines()
-        new_lines: List[str] = []
-        file_modified = False
-        for line in lines:
-            normalized_line = line.strip().lstrip("-").strip().lower()
-            # Exact match first; fall back to containment so truncated/
-            # redacted bullet variants still resolve to their source line.
-            matched = (
-                not file_modified
-                and normalized_line
-                and (
-                    normalized_line == clean_bullet
-                    or clean_bullet in normalized_line
-                    or normalized_line in clean_bullet
+        with _memory_write_lock(path):
+            lines = _read(path).splitlines()
+            new_lines: List[str] = []
+            file_modified = False
+            for line in lines:
+                normalized_line = line.strip().lstrip("-").strip().lower()
+                # Exact match first; fall back to containment so truncated/
+                # redacted bullet variants still resolve to their source line.
+                matched = (
+                    not file_modified
+                    and normalized_line
+                    and (
+                        normalized_line == clean_bullet
+                        or clean_bullet in normalized_line
+                        or normalized_line in clean_bullet
+                    )
                 )
-            )
-            if matched:
-                file_modified = True
-                continue
-            new_lines.append(line)
-        if file_modified:
-            _persist_memory_file(path, "\n".join(new_lines))
-            _MEMORY_FILE_CACHE.pop(str(path.resolve()), None)
-            return True
+                if matched:
+                    file_modified = True
+                    continue
+                new_lines.append(line)
+            if file_modified:
+                _persist_memory_file(path, "\n".join(new_lines))
+                _MEMORY_FILE_CACHE.pop(str(path.resolve()), None)
+                return True
     return False
 
 
@@ -4163,6 +4483,7 @@ def promote_bullet(
     collection: str = "",
     source_path: str = "",
     auto_sync: Optional[bool] = None,
+    force: bool = False,
 ) -> Tuple[MemoryReceipt, bool]:
     """Promote a staging bullet into a typed memory file and remove it from staging.
 
@@ -4174,17 +4495,28 @@ def promote_bullet(
     if not clean_bullet:
         raise ValueError("empty bullet")
 
-    loc = add_memory(
-        clean_bullet,
-        kind=kind,
-        name=name,
-        project=project,
-        collection=collection,
-        auto_sync=False,
-    )
-    removed = remove_staging_bullet(
-        clean_bullet, project=project, source_path=source_path
-    )
+    if project:
+        registered = projects_by_slug().get(project)
+        lock_anchor = (
+            registered.memory_dir / "staging" / "captured.md"
+            if registered is not None
+            else _attr("USER_MEMORY") / "staging" / "captured.md"
+        )
+    else:
+        lock_anchor = _attr("USER_MEMORY") / "staging" / "captured.md"
+    with _memory_write_lock(lock_anchor):
+        loc = add_memory(
+            clean_bullet,
+            kind=kind,
+            name=name,
+            project=project,
+            collection=collection,
+            auto_sync=False,
+            force=force,
+        )
+        removed = remove_staging_bullet(
+            clean_bullet, project=project, source_path=source_path
+        )
     clear_memory_cache()
     if auto_sync:
         _finish_store_write()
@@ -4213,7 +4545,7 @@ def _collect_staging_paths(project: str = "") -> List[Path]:
     candidate_paths: List[Path] = []
     if project:
         p = projects_by_slug().get(project)
-        if p:
+        if p and not path_in_nonactive_user_plane(p.memory_dir):
             candidate_paths.append(p.memory_dir / "staging" / "captured.md")
             candidate_paths.append(p.memory_dir / "staging" / "from-chats.md")
     else:
@@ -4230,6 +4562,8 @@ def _collect_staging_paths(project: str = "") -> List[Path]:
                 if f not in candidate_paths:
                     candidate_paths.append(f)
         for p in parse_projects():
+            if path_in_nonactive_user_plane(p.memory_dir):
+                continue
             if p.memory_dir.is_dir():
                 p_staging = p.memory_dir / "staging"
                 if p_staging.is_dir():
@@ -4415,6 +4749,7 @@ def distill_batch(items: list[dict[str, Any]], auto_sync: Optional[bool] = None)
                 collection=coll,
                 source_path=src_path,
                 auto_sync=False,
+                force=bool(item.get("force")),
             )
             promoted += 1
         except Exception as e:
@@ -4709,7 +5044,8 @@ def set_baton(text: str, project: str = "", cwd: str = "") -> str:
         baton_path = p.memory_dir / "rituals" / "baton.md"
     else:
         baton_path = _attr("USER_MEMORY") / "rituals" / "baton.md"
-    _write(baton_path, text)
+    with _memory_write_lock(baton_path):
+        _persist_memory_file(baton_path, text)
     if _auto_sync(None):
         sync_injection()
     return str(baton_path)
@@ -4742,14 +5078,15 @@ def append_chronicle(
         refs_json = json.dumps(refs)
         line += f"\n  refs: {refs_json}"
 
-    existing = _read(file_path)
-    if not existing:
-        header = f"# Chronicle — {slug}\n\n"
-        content = header + line + "\n"
-    else:
-        content = existing.rstrip() + "\n" + line + "\n"
+    with _memory_write_lock(file_path):
+        existing = _read(file_path)
+        if not existing:
+            header = f"# Chronicle — {slug}\n\n"
+            content = header + line + "\n"
+        else:
+            content = existing.rstrip() + "\n" + line + "\n"
 
-    _write(file_path, content)
+        _persist_memory_file(file_path, content)
     sync_injection()
     return str(file_path)
 

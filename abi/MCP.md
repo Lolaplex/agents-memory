@@ -15,12 +15,16 @@ Search local markdown. **Default (`project` omitted) searches memory planes, not
 - `scope=workspace|user|project|all` — restrict the memory plane; shared workspaces expose only an explicitly declared actor plane, and ambient shared turns expose none.
 - `limit` — maximum hits, default 20.
 
-Exact substring first (at most two hits per file) with stable hash-anchored IDs (`<rel_path>:<line>#<hash8>`, e.g. `user/notes/programming/chat-stores.md:3#a1b2c3d4`), then ranked FTS5 fill from other files so one noisy exact file does not hide another. The FTS index builds on demand when missing or stale. Ranked hits carry snippet/rank/mtime metadata in Python; MCP renders the snippet when present. If `<memory>/stores.json` configures extra stores, unscoped search fuses them by reciprocal rank fusion; plane/project-scoped searches stay memory-only. Repo architecture: `get_project_memories(slug)` or pass `project=`. Does **not** search product chat/jsonl graves — use `chats-index.md` for paths to bodies on disk.
+Exact substring first (at most two hits per file) with stable hash-anchored IDs (`<rel_path>:<line>#<hash8>`, e.g. `user/notes/programming/chat-stores.md:3#a1b2c3d4`), then ranked FTS5/TF-IDF fill from other files so one noisy exact file does not hide another. The FTS index builds on demand when missing or stale; when `AGENTS_MEMORY_EMBED_PROVIDER` enables dense embeddings, vectors form a third plane-local lane and are fused by canonical file-level reciprocal rank fusion. Ranked hits carry snippet/rank/mtime metadata in Python; MCP renders the snippet when present. Automatic workspace trace/docs adapters and configured stores are fused across sources by a second RRF level under strict plane visibility; every hit carries `source`, `store`, `plane`, `project`, and `provenance` metadata. Repo architecture: `get_project_memories(slug)` or pass `project=`. Does **not** search product chat/jsonl graves directly — trace adapters expose the bounded observability plane, while `chats-index.md` remains the pointer catalog.
 Appends staging overflow notice if staging depth >= threshold.
 
-### `add_memory(fact_or_message, kind="", name="", project="", collection="")`
+### Optional dense retrieval lane
 
-File a durable fact. See [`KINDS.md`](KINDS.md). Auto-syncs across all IDEs/CLIs. For revise-in-place kinds (`research`, `decision`, `adr`, `implemented`), `add_memory` initializes a new file, but rejects appending to an already existing file (`write_memory_file` must be used).
+Dense embeddings are optional derived retrieval state, never source of truth. `AGENTS_MEMORY_EMBED_PROVIDER=off|local-http|fastembed` defaults to `off`; `local-http` uses the OpenAI-compatible `AGENTS_MEMORY_EMBED_URL` (default `http://127.0.0.1:11434/v1/embeddings`) and `AGENTS_MEMORY_EMBED_MODEL`. Non-loopback endpoints are refused unless `AGENTS_MEMORY_EMBED_ALLOW_REMOTE=1` explicitly acknowledges remote text export. Vectors live in the owning plane's disposable `.index/embeddings.sqlite`, keyed by document id with mtime/size/content SHA/model validation, and fuse as Lane C with FTS5 + TF-IDF by canonical file-level RRF. `semantic=True` without a configured provider is a loud error.
+
+### `add_memory(fact_or_message, kind="", name="", project="", collection="", force=false)`
+
+File a durable fact. See [`KINDS.md`](KINDS.md). Auto-syncs across all IDEs/CLIs. If the normalized fact is already present under the target plane's `notes/rejected/`, the write is refused with the rejecting file and line; `force=true` is the explicit reconsideration override and defaults to false. For revise-in-place kinds (`research`, `decision`, `adr`, `implemented`), `add_memory` initializes a new file, but rejects appending to an already existing file (`write_memory_file` must be used).
 
 Success is a verified write receipt ([below](#write-receipts)). The first line stays `Saved to <id>`. The Python return value is still that stable id.
 

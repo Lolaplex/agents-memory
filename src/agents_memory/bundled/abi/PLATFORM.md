@@ -41,3 +41,5 @@ The Python reference ships `python -m agents_memory ingest` with machine-specifi
 | `concepts/` `entities/` `workflows/` | One home per idea; edit or append deliberately |
 
 `add_memory` appends. For revise-in-place kinds, edit the markdown file when updating facts — do not only stack bullets.
+
+The freeze policy signal is the **path**, not frontmatter: files under `notes/rejected/` are immutable after creation. `status: rejected` is descriptive schema-valid metadata only; it does not freeze files outside `notes/rejected/` and cannot be removed or ignored to unfreeze a file inside it. Public mutation APIs must pass through the verified persistence choke point rather than writing memory markdown directly.

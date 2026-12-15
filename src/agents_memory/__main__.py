@@ -41,6 +41,7 @@ Staging / ingest (CLI-owned):
 
 Ops:
   check                     Mechanical store health (read-only, no LLM)
+  abi-check [DIR]           Run versioned ABI conformance fixtures
   rebuild-index             Rebuild disposable FTS5 cache
   serve [PORT]              Local memory browser (default 8765)
   web [DIR]                 Static HTML export
@@ -129,6 +130,10 @@ def main(argv: list[str] | None = None) -> int:
         from .ingest import main as run
 
         return run(["catalog", *rest])
+    if cmd == "abi-check":
+        from .abi_check import main as run
+
+        return run(rest)
     if cmd == "consolidate":
         from .consolidate import main as run
 
@@ -325,6 +330,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument("--project", "-p", default="", help="Project slug")
         parser.add_argument("--collection", "-c", default="", help="Collection name")
         parser.add_argument("--scope", default="", help="Store plane: workspace|user|project")
+        parser.add_argument("--force", action="store_true", help="Explicitly override the rejected-value gate")
         try:
             ns = parser.parse_args(rest)
         except SystemExit:
@@ -341,6 +347,7 @@ def main(argv: list[str] | None = None) -> int:
                 project=ns.project,
                 collection=ns.collection,
                 scope=ns.scope,
+                force=ns.force,
             )
             if not isinstance(loc, MemoryReceipt):
                 print("Error saving memory: no verified receipt", file=sys.stderr)

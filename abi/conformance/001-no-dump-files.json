@@ -1,0 +1,10 @@
+{
+  "name": "no-dump-files",
+  "tree": {
+    "memory/notes/preferences/editor.md": "# Editor\n\n- Use small diffs.\n"
+  },
+  "steps": [
+    {"op": "scan_no_dump"},
+    {"op": "assert_file", "path": "notes/preferences/editor.md", "contains": ["Use small diffs"]}
+  ]
+}

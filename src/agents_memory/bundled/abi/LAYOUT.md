@@ -34,6 +34,8 @@ Note classes (guide): `feature` `bug-fix` `simplification` `architecture` `proce
 
 **Mutability:** staging/scratch = inbox (append, then distill/delete). Sequential work = new `001-` file per tranche; edit the *current* plan/tasks in place; archive a superseded plan as `plans/PLAN-NNN.md` instead of overwriting it. Research = topical files you revise. Implemented notes and decisions = edit the file when shipped reality changes — do not only append forever. Rejected = frozen. User `concepts/`/`entities/`/`workflows/` = grow by append or edit the one home.
 
+**Freeze policy signal:** the path `notes/rejected/` is the sole machine-enforced freeze signal. `status: rejected` frontmatter is descriptive metadata for lint and readers; it is never a bypassable side-channel and never freezes a file outside that path. All public memory mutation paths must funnel through the implementation's persistence choke point (the reference implementation uses `_persist_memory_file()`), not raw file writes.
+
 ## Instruction files
 
 See [`INJECTION.md`](INJECTION.md). Always-on injection: `USER.md` + `PROJECTS.md` only.

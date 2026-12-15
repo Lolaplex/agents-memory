@@ -1,0 +1,9 @@
+{
+  "name": "stable-search-hit-shape",
+  "tree": {
+    "memory/notes/preferences/search.md": "# Search\n\n- hitshape stable contract.\n"
+  },
+  "steps": [
+    {"op": "search", "query": "hitshape", "expect_files": ["user/notes/preferences/search.md"], "require_hit_keys": ["id", "file", "line", "text", "source", "plane", "provenance"]}
+  ]
+}

@@ -227,12 +227,19 @@ def _add_index_source(
         out.append((doc_id, path, project))
 
 
+def _planeless_shared_workspace() -> bool:
+    return store._planeless_shared_workspace(store.memory_store())
+
+
 def _user_project_sources() -> List[Tuple[str, Path, str]]:
     """User-plane plus registered project memory sources."""
     sources: List[Tuple[str, Path, str]] = []
     seen: set[str] = set()
-    _add_index_source(sources, seen, Path(_attr("USER_MEMORY")), "user")
+    if not _planeless_shared_workspace():
+        _add_index_source(sources, seen, Path(_attr("USER_MEMORY")), "user")
     for proj in parse_projects():
+        if store.path_in_nonactive_user_plane(proj.memory_dir):
+            continue
         _add_index_source(
             sources, seen, proj.memory_dir, f"project/{proj.slug}", proj.slug
         )
@@ -240,8 +247,8 @@ def _user_project_sources() -> List[Tuple[str, Path, str]]:
 
 
 def _workspace_sources() -> List[Tuple[str, Path, str]]:
-    """Workspace-plane memory sources on split hosts only."""
-    if not has_split_workspace_index():
+    """Workspace-plane memory sources on split or planeless shared hosts."""
+    if not has_split_workspace_index() and not _planeless_shared_workspace():
         return []
     sources: List[Tuple[str, Path, str]] = []
     seen: set[str] = set()
@@ -274,7 +281,8 @@ def iter_index_sources(plane: str = "all") -> List[Tuple[str, Path, str]]:
 
 def _default_index_planes() -> List[Tuple[Path, str]]:
     """Plane-local production indexes: primary first, workspace second."""
-    planes = [(default_fts_path(), "user")]
+    primary_plane = "workspace" if _planeless_shared_workspace() else "user"
+    planes = [(default_fts_path(), primary_plane)]
     if has_split_workspace_index():
         workspace_path = workspace_fts_path()
         if workspace_path != planes[0][0]:
@@ -463,6 +471,13 @@ def upsert_document(path: Path, db_path: Optional[Path] = None) -> bool:
     proj, kind = _doc_id_parts(doc_id)
     if kind not in ("user", "workspace", "project"):
         return False
+    if kind == "project" and _planeless_shared_workspace():
+        # Planeless shared hosts have no private user/project index file; the
+        # primary cache is workspace-plane-only and project memory remains
+        # exact-scan searchable rather than leaking into that shared cache.
+        return False
+    if store.path_in_nonactive_user_plane(path):
+        return False
     try:
         rel_parts = Path(doc_id.split("/", 1)[1]).parts
     except (IndexError, ValueError):
@@ -571,7 +586,7 @@ def _plane_for_target_path(target_path: Path) -> str:
 
 def search_hybrid(
     query: str,
-    semantic: bool = False,
+    semantic: Optional[bool] = None,
     project: str = "",
     limit: int = 20,
     db_path: Optional[Path] = None,
@@ -594,6 +609,18 @@ def search_hybrid(
     clean_terms = re.findall(r"\w+", query)
     if not clean_terms:
         return []
+
+    try:
+        from . import embeddings as _embeddings
+    except ImportError:  # pragma: no cover - same-package import is stable
+        _embeddings = None
+    provider_on = bool(_embeddings is not None and _embeddings.configured())
+    if semantic is True and not provider_on:
+        raise RuntimeError(
+            "semantic=True requested but dense embeddings are disabled; set "
+            "AGENTS_MEMORY_EMBED_PROVIDER=local-http or fastembed"
+        )
+    dense_active = provider_on if semantic is None else bool(semantic and provider_on)
 
     token = resolve_search_project(project)
     if db_path is not None:
@@ -655,6 +682,7 @@ def search_hybrid(
     fts_by_id: Dict[str, tuple] = {}
     doc_meta_by_id: Dict[str, tuple] = {}
     tfidf_by_id: Dict[str, float] = {}
+    dense_by_id: Dict[str, float] = {}
 
     for target_path in target_paths:
         fts_rows: List[tuple] = []
@@ -696,6 +724,15 @@ def search_hybrid(
                 if prev is None or score > prev:
                     tfidf_by_id[doc_id] = score
 
+            if dense_active and _embeddings is not None:
+                dense_rows = _embeddings.semantic_lane_rows(
+                    target_path, doc_rows, query, cand_limit
+                )
+                for doc_id, score in dense_rows:
+                    prev = dense_by_id.get(doc_id)
+                    if prev is None or score > prev:
+                        dense_by_id[doc_id] = score
+
     # Build ordered lane rankings across queried planes.
     fts_ordered = sorted(
         fts_by_id.values(),
@@ -709,8 +746,17 @@ def search_hybrid(
             kv[0],
         ),
     )[:cand_limit]
+    dense_ordered = sorted(
+        dense_by_id.items(),
+        key=lambda kv: (
+            -kv[1],
+            -float((doc_meta_by_id.get(kv[0]) or (None, None, None, None, 0.0))[4] or 0.0),
+            kv[0],
+        ),
+    )[:cand_limit]
 
-    # Canonical file-level RRF (k=60): fuse FTS5 + TF-IDF by canonical entity key,
+    # Canonical file-level RRF (k=60): fuse FTS5 + TF-IDF + optional Dense by
+    # canonical entity key,
     # keeping source documents over projection copies when both surface.
     rrf_k = 60.0
     rrf_scores: Dict[str, float] = {}
@@ -726,6 +772,8 @@ def search_hybrid(
     for idx_pos, row in enumerate(fts_ordered, 1):
         _register(str(row[0]), idx_pos)
     for idx_pos, (doc_id, _score) in enumerate(tfidf_ordered, 1):
+        _register(doc_id, idx_pos)
+    for idx_pos, (doc_id, _score) in enumerate(dense_ordered, 1):
         _register(doc_id, idx_pos)
 
     def _mtime_for(doc_id: str) -> float:

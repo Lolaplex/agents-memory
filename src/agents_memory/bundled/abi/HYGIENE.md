@@ -168,7 +168,11 @@ Lifecycle notes also use `proposed` \| `implemented` \| `rejected` \| `accepted`
 `planned` is reserved for ingest placeholders (slug reservation).
 
 Machine copy: `agents_memory.frontmatter.SCHEMA_KEYS`. Do not add keys in prose
-without adding them there.
+without adding them there. Implementation-created fenced files carry
+`provenance: agent`; ingest-created entity cards carry `provenance: import`.
+Edits that omit existing `provenance`, `pin_kind`, or `checked_at` scalars
+preserve them, while explicit new values remain authoritative. Human files are
+never rewritten merely to inject provenance.
 
 | Key | Semantics |
 |-----|-----------|

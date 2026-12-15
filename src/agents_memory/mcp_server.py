@@ -121,8 +121,11 @@ def add_memory(
     project: str = "",
     collection: str = "",
     scope: str = "",
+    force: bool = False,
 ) -> str:
     """File a durable fact in the right folder. Auto-syncs to all IDEs/CLIs.
+
+    ``force=true`` is the explicit override for the rejected-value gate.
 
     PROACTIVE USAGE: ALWAYS call this tool immediately when the user establishes durable preferences,
     architecture decisions (ADRs), tool/package choices, styling conventions, or corrections.
@@ -155,6 +158,7 @@ def add_memory(
             project=project,
             collection=collection,
             scope=scope,
+            force=force,
         )
         if not isinstance(loc, MemoryReceipt):
             raise RuntimeError("add_memory returned no verified receipt")

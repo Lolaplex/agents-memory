@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AGENTS_MEMORY_REDACT_PATTERNS` accepts only a JSON array of strings (the same shape as `AGENTS_TRACE_REDACT_EXTRA`). A line list, or a string split on `;;`, is no longer applied. That value is ignored, and one stderr notice is printed. The notice does not include the pattern text.
 
 ### Changed
+- Memory secret redaction now delegates built-in credential detection and bounded extra-pattern scanning to the canonical `agents_workspace.redact` engine (`agents-memory#17`). The memory adapter keeps ownership of `<memory>/redact.json` / `AGENTS_MEMORY_REDACT_PATTERNS` provenance, config caching, ordinary-prose canary rejection, pattern-safety stderr notices, fail-closed timeout behavior, redaction counts, and success-line annotations.
 - The mutability contract is now explicit in the ABI and store internals: `notes/rejected/` is the sole freeze-policy signal, while `status: rejected` frontmatter is descriptive linted metadata rather than a bypassable policy side-channel. Public memory mutation paths are documented to funnel through the verified persistence choke point.
 - `scripts/vector_probe.py` now measures the live `agents_memory.embeddings` provider, cache, and Lane-C RRF path against a local HTTP embedding server instead of relying on a probe-side vector reimplementation.
 - Search batch file-id resolution now resolves plane and project roots once per query instead of once per markdown file.

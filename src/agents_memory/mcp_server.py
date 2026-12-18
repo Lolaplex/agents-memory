@@ -406,6 +406,38 @@ def get_related(memory_id: str, limit: int = 5) -> str:
         return f"Error fetching related memories: {e}"
 
 
+@mcp.tool()
+def memory_zoom(
+    node_id: str = "root",
+    depth: int = 1,
+    query: str = "",
+    output_format: str = "json",
+) -> str:
+    """Read-only hierarchical zoom over local memory (root → domain → file → section/bullet).
+
+    Node ids: ``root``, ``domain:projects``, ``file:projects/x/facts.md``,
+    ``section:projects/x/facts.md#Heading``. ``query`` is a case-insensitive
+    substring/token filter. Returns structured JSON by default; pass
+    ``output_format='markdown'`` for a compact human-readable tree.
+    """
+    try:
+        from .tree import default_memory_root, render_markdown, zoom as tree_zoom
+
+        result = tree_zoom(
+            default_memory_root(),
+            node_id,
+            depth=depth,
+            query=query,
+        )
+        if output_format == "json":
+            return json.dumps(result, indent=2, ensure_ascii=False)
+        if output_format == "markdown":
+            return render_markdown(result)
+        raise ValueError("output_format must be 'json' or 'markdown'")
+    except Exception as e:
+        return f"Error zooming memory tree: {e}"
+
+
 # Auto-trace all tool calls to ~/.agents/traces/ if agents-traces is installed
 try:
     from agents_traces import auto_trace_mcp

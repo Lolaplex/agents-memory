@@ -115,6 +115,10 @@ Rewrite always-on injection (your Agent hosts, `~/.agents/`, registered repo `.a
 
 Follow explicit frontmatter relations (`refs`, `supersedes`, `same_as`, `at_project`) from a `search_memory` hit id.
 
+### `memory_zoom(node_id="root", depth=1, query="", output_format="json")`
+
+Read-only hierarchical zoom over the active memory root: root summary → domain/category → file/topic → section/bullet. Node ids are `root`, `domain:<name>`, `file:<relative-path>`, `section:<relative-path>#<heading>`, and `bullet:<relative-path>:<line>`. File nodes carry title, one-line summary, and line count; section/bullet nodes carry exact `<file_id>:<line>` refs. `depth` controls descendant expansion, `query` filters descendants case-insensitively, and `output_format` is `json` or `markdown`. Unknown node ids and path traversal fail loudly.
+
 ## Hard rules
 
 Source: `rules/HARD.md` in the user store (global) and `projects/<slug>/RULES.md` (overlay). One rule per non-empty line; headings and HTML comments are ignored. Missing files mean no rules.

@@ -21,6 +21,7 @@ Vault CRUD (MCP mirror):
   write FILE_ID [--file P]  Overwrite file (TEXT args, --file, or stdin)
   delete MEMORY_ID          Drop one search hit line (file.md:N)
   related MEMORY_ID         Follow frontmatter refs/supersedes/same_as
+  zoom [NODE_ID]            Hierarchical memory tree (--depth N --query Q --json)
 
 Hard rules (rules/HARD.md, projects/<slug>/RULES.md):
   context [--project SLUG] [--format md|json]  Rendered <memory_rules> block
@@ -282,6 +283,34 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as e:
             print(f"Error fetching related for '{ns.memory_id}': {e}", file=sys.stderr)
             return 1
+    if cmd == "zoom":
+        import json
+
+        from .cli_help import build_zoom_parser
+
+        parser = build_zoom_parser()
+        try:
+            ns = parser.parse_args(rest)
+        except SystemExit:
+            return 2
+        from .tree import default_memory_root, render_markdown, zoom as memory_tree_zoom
+
+        try:
+            result = memory_tree_zoom(
+                default_memory_root(),
+                ns.node_id,
+                depth=ns.depth,
+                query=ns.query,
+            )
+        except Exception as e:
+            message = e.args[0] if e.args else str(e)
+            print(f"Error zooming memory tree: {message}", file=sys.stderr)
+            return 1
+        if ns.json_output:
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        else:
+            print(render_markdown(result))
+        return 0
     if cmd in ("projects", "list-projects", "list_projects"):
         from .store import get_project_memories, parse_projects
 

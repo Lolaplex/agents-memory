@@ -50,6 +50,26 @@ def _action_spec(action: argparse.Action) -> dict[str, Any] | None:
     return spec
 
 
+def build_zoom_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="agents_memory zoom")
+    parser.add_argument(
+        "node_id",
+        nargs="?",
+        default="root",
+        help="root, domain:<name>, file:<path>, or section:<path>#<heading>",
+    )
+    parser.add_argument(
+        "--depth", "-d", type=int, default=1, help="descendant levels to include"
+    )
+    parser.add_argument(
+        "--query", "-q", default="", help="case-insensitive substring/token filter"
+    )
+    parser.add_argument(
+        "--json", action="store_true", dest="json_output", help="emit structured JSON"
+    )
+    return parser
+
+
 def cli_spec(parser: argparse.ArgumentParser, *, name: str, description: str = "") -> dict[str, Any]:
     options: List[dict[str, Any]] = []
     arguments: List[dict[str, Any]] = []
@@ -176,6 +196,10 @@ def full_spec() -> dict[str, Any]:
             "usage": "python -m agents_memory related MEMORY_ID [--limit N]",
             "aliases": ["rels"],
         },
+        "zoom": {
+            "description": "Zoom through the deterministic hierarchical memory tree.",
+            "usage": "python -m agents_memory zoom [NODE_ID] [--depth N] [--query Q] [--json]",
+        },
         "context": {
             "description": "Print the rendered hard rules block (global plus optional project overlay). Same renderer as MCP instructions and injection.",
             "usage": "python -m agents_memory context [--project SLUG] [--format md|json]",
@@ -259,6 +283,13 @@ def full_spec() -> dict[str, Any]:
 
     from .rules_cli import build_context_parser, build_rules_parser
 
+    commands["zoom"].update(
+        {
+            k: v
+            for k, v in cli_spec(build_zoom_parser(), name="zoom").items()
+            if k in ("options", "arguments")
+        }
+    )
     commands["context"].update(
         {k: v for k, v in cli_spec(build_context_parser(), name="context").items() if k in ("options", "arguments")}
     )

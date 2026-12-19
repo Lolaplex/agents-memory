@@ -22,6 +22,7 @@ Vault CRUD (MCP mirror):
   delete MEMORY_ID          Drop one search hit line (file.md:N)
   related MEMORY_ID         Follow frontmatter refs/supersedes/same_as
   zoom [NODE_ID]            Hierarchical memory tree (--depth N --query Q --json)
+  omnisearch QUERY          Cross-plane memory/tree/traces/docs search (--json)
 
 Hard rules (rules/HARD.md, projects/<slug>/RULES.md):
   context [--project SLUG] [--format md|json]  Rendered <memory_rules> block
@@ -311,6 +312,44 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(result, indent=2, ensure_ascii=False))
         else:
             print(render_markdown(result))
+        return 0
+    if cmd == "omnisearch":
+        import json
+
+        from .cli_help import build_omnisearch_parser
+
+        parser = build_omnisearch_parser()
+        try:
+            ns = parser.parse_args(rest)
+        except SystemExit:
+            return 2
+        from .omnisearch import omnisearch as run_omnisearch
+
+        planes = [part.strip() for part in ns.planes.split(",") if part.strip()]
+        try:
+            result = run_omnisearch(
+                " ".join(ns.query),
+                planes=planes or None,
+                limit=ns.limit,
+                project=ns.project,
+            )
+        except Exception as e:
+            message = e.args[0] if e.args else str(e)
+            print(f"Error running omnisearch: {message}", file=sys.stderr)
+            return 1
+        if ns.json_output:
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        else:
+            if not result["hits"]:
+                print(f"No omnisearch hits for '{result['query']}'")
+                return 0
+            print(f"{result['total']} omnisearch hits:")
+            for hit in result["hits"]:
+                print(f"- [{hit['plane']}] {hit['title']} `{hit['id']}`")
+                if hit.get("snippet"):
+                    print(f"  {hit['snippet']}")
+                if hit.get("ref"):
+                    print(f"  ref: {hit['ref']}")
         return 0
     if cmd in ("projects", "list-projects", "list_projects"):
         from .store import get_project_memories, parse_projects

@@ -70,6 +70,22 @@ def build_zoom_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def build_omnisearch_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="agents_memory omnisearch")
+    parser.add_argument("query", nargs="+", help="search string")
+    parser.add_argument(
+        "--planes",
+        default="",
+        help="comma-separated planes: memory,tree,traces,docs (default all available)",
+    )
+    parser.add_argument("--limit", "-n", type=int, default=20, help="maximum fused hits")
+    parser.add_argument("--project", "-p", default="", help="project slug for the memory plane")
+    parser.add_argument(
+        "--json", action="store_true", dest="json_output", help="emit structured JSON"
+    )
+    return parser
+
+
 def cli_spec(parser: argparse.ArgumentParser, *, name: str, description: str = "") -> dict[str, Any]:
     options: List[dict[str, Any]] = []
     arguments: List[dict[str, Any]] = []
@@ -200,6 +216,10 @@ def full_spec() -> dict[str, Any]:
             "description": "Zoom through the deterministic hierarchical memory tree.",
             "usage": "python -m agents_memory zoom [NODE_ID] [--depth N] [--query Q] [--json]",
         },
+        "omnisearch": {
+            "description": "Unified cross-plane search over memory, tree, traces, and docs with RRF fusion.",
+            "usage": "python -m agents_memory omnisearch QUERY [--planes memory,tree,traces,docs] [--limit N] [--project SLUG] [--json]",
+        },
         "context": {
             "description": "Print the rendered hard rules block (global plus optional project overlay). Same renderer as MCP instructions and injection.",
             "usage": "python -m agents_memory context [--project SLUG] [--format md|json]",
@@ -287,6 +307,13 @@ def full_spec() -> dict[str, Any]:
         {
             k: v
             for k, v in cli_spec(build_zoom_parser(), name="zoom").items()
+            if k in ("options", "arguments")
+        }
+    )
+    commands["omnisearch"].update(
+        {
+            k: v
+            for k, v in cli_spec(build_omnisearch_parser(), name="omnisearch").items()
             if k in ("options", "arguments")
         }
     )

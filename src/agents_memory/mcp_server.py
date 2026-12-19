@@ -466,6 +466,35 @@ def memory_zoom(
         return f"Error zooming memory tree: {e}"
 
 
+@mcp.tool()
+def omnisearch(
+    query: str,
+    planes: list[str] | None = None,
+    limit: int = 20,
+    project: str = "",
+) -> str:
+    """Read-only unified cross-plane search over memory, tree, traces, and docs.
+
+    Returns JSON with ``planes_searched`` and uniform RRF-fused hits:
+    ``plane``, ``id``, ``title``, ``snippet``, ``score``, and ``ref``.
+    ``planes`` is a list subset of ``["memory", "tree", "traces", "docs"]``;
+    omit it to search all available planes. Missing trace/docs directories
+    are skipped cleanly. ``project`` scopes the memory plane like search_memory.
+    """
+    try:
+        from .omnisearch import omnisearch as run_omnisearch
+
+        result = run_omnisearch(
+            query,
+            planes=planes or None,
+            limit=limit,
+            project=project,
+        )
+        return json.dumps(result, indent=2, ensure_ascii=False)
+    except Exception as e:
+        return f"Error running omnisearch: {e}"
+
+
 # Auto-trace all tool calls to ~/.agents/traces/ if agents-traces is installed
 try:
     from agents_traces import auto_trace_mcp

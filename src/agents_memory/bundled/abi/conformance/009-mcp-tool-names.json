@@ -1,6 +1,6 @@
 {
   "name": "mcp-tool-names",
   "steps": [
-    {"op": "mcp_tools", "expect_tools": ["search_memory", "add_memory", "read_memory_file", "write_memory_file", "propose_rule", "auto_distill", "get_staging_inbox", "distill_batch", "get_project_memories", "delete_memory", "list_projects", "inventory_projects", "register_project", "ignore_project", "sync_local_agents_md", "get_related", "detect_import_sources", "memory_zoom"]}
+    {"op": "mcp_tools", "expect_tools": ["search_memory", "add_memory", "read_memory_file", "write_memory_file", "propose_rule", "auto_distill", "get_staging_inbox", "distill_batch", "get_project_memories", "delete_memory", "list_projects", "inventory_projects", "register_project", "ignore_project", "sync_local_agents_md", "get_related", "detect_import_sources", "memory_zoom", "omnisearch"]}
   ]
 }

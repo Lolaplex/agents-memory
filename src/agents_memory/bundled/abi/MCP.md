@@ -125,6 +125,26 @@ Returns a JSON list in fixed source order. Each row has `source`, `label`, `avai
 
 Read-only hierarchical zoom over the active memory root: root summary → domain/category → file/topic → section/bullet. Node ids are `root`, `domain:<name>`, `file:<relative-path>`, `section:<relative-path>#<heading>`, and `bullet:<relative-path>:<line>`. File nodes carry title, one-line summary, and line count; section/bullet nodes carry exact `<file_id>:<line>` refs. `depth` controls descendant expansion, `query` filters descendants case-insensitively, and `output_format` is `json` or `markdown`. Unknown node ids and path traversal fail loudly.
 
+### `omnisearch(query, planes=None, limit=20, project="")`
+
+Read-only unified cross-plane search. Available planes are `memory` (the existing exact + FTS/hybrid memory retrieval), `tree` (matching domain/file/section nodes from the hierarchical memory tree), `traces` (fast substring/token matching over local `<ws>/traces/*.jsonl`), and `docs` (fast markdown-section matching over `<ws>/docs/**/*.md`, using `agents_docs` when installed). Omitting `planes` searches all available planes; missing trace/docs directories are skipped cleanly. `project` scopes the memory plane like `search_memory`.
+
+Each plane contributes a ranked lane. Lanes fuse with reciprocal rank fusion (`k=60`) into one JSON result:
+
+```json
+{
+  "ok": true,
+  "query": "needle",
+  "planes_searched": ["memory", "tree", "traces", "docs"],
+  "total": 4,
+  "hits": [
+    {"plane": "memory", "id": "user/notes/x.md:3#abcdef12", "title": "x", "snippet": "needle", "score": 0.01639344, "ref": "user/notes/x.md:3"}
+  ]
+}
+```
+
+Every hit has the uniform shape `plane`, `id`, `title`, `snippet`, `score`, `ref`. Empty or whitespace-only queries return `ok: true`, an empty `planes_searched` list, `total: 0`, and no hits.
+
 ## Hard rules
 
 Source: `rules/HARD.md` in the user store (global) and `projects/<slug>/RULES.md` (overlay). One rule per non-empty line; headings and HTML comments are ignored. Missing files mean no rules.

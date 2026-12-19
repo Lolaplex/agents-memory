@@ -129,6 +129,7 @@ Sync upserts a closed pair `<!-- agents-memory-sync -->` … `<!-- /agents-memor
 
 | Command | Role |
 |---------|------|
+| `python -m agents_memory ingest detect` | Read-only discovery of local AI memory/chat import sources |
 | `python -m agents_memory ingest catalog` | Rebuild `chats-index.md` (titles + paths only — link for search) |
 | `python -m agents_memory ingest extract` | Filter durable user lines into staging (not typed memory) |
 | `python -m agents_memory distill` | Show grouped staging inbox (inspect before distill) |

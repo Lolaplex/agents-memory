@@ -37,7 +37,7 @@ Projects / inject:
 
 Staging / ingest (CLI-owned):
   distill [--auto]          Staging inbox peek, or auto_distill
-  ingest catalog|extract|run|status
+  ingest catalog|detect|extract|run|status
   consolidate               Move clone leaks into ~/.agents/memory
 
 Ops:
@@ -71,7 +71,8 @@ def main(argv: list[str] | None = None) -> int:
 
         return help_main(["--help-json"])
     cmd, rest = args[0], args[1:]
-    if cmd != "mcp":
+    read_only_detect = cmd == "ingest" and rest[:1] == ["detect"]
+    if cmd != "mcp" and not read_only_detect:
         try:
             from . import __version__
             from .updates import check_for_updates

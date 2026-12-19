@@ -75,7 +75,10 @@ def _add_tool(fn, *args, **kwargs):
     def wrapped(*a, **kw):
         result = fn(*a, **kw)
         if isinstance(result, str):
-            return _with_upgrade_notice(rules_mod.deliver_for_call(mcp, fn, a, kw, result))
+            delivered = rules_mod.deliver_for_call(mcp, fn, a, kw, result)
+            if fn.__name__ == "detect_import_sources":
+                return delivered
+            return _with_upgrade_notice(delivered)
         return result
 
     return _original_add_tool(wrapped, *args, **kwargs)
@@ -404,6 +407,31 @@ def get_related(memory_id: str, limit: int = 5) -> str:
         return json.dumps(res, indent=2)
     except Exception as e:
         return f"Error fetching related memories: {e}"
+
+
+@mcp.tool()
+def detect_import_sources(home_dir: str = "", extra_roots: list[str] = []) -> str:
+    """Read-only discovery of local AI memory/chat import sources.
+
+    Probes standard Cursor, Claude Code, Antigravity, VS Code/Copilot, Codex,
+    and ChatGPT-export locations using directory metadata only. Import files are
+    never opened or parsed and detection performs no writes. Returns a JSON list
+    with source, label, available, path, item_count, total_bytes,
+    estimated_chats, and sample_files. ``home_dir`` isolates probing to one
+    user tree; ``extra_roots`` adds ChatGPT export scan folders.
+    """
+    try:
+        from pathlib import Path
+
+        from .import_detect import detect_import_sources as run_detect
+
+        rows = run_detect(
+            home_dir=Path(home_dir).expanduser() if home_dir else None,
+            extra_roots=[Path(raw).expanduser() for raw in extra_roots or []],
+        )
+        return json.dumps(rows, indent=2, ensure_ascii=False)
+    except Exception as e:
+        return f"Error detecting import sources: {e}"
 
 
 @mcp.tool()

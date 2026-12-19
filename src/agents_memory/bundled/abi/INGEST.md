@@ -8,11 +8,12 @@ Chat and brain stores stay on disk in product folders. Ingest turns them into **
 
 | Phase | Command | Effect | Revert |
 |-------|---------|--------|--------|
+| **Detect** | `python -m agents_memory ingest detect [--json]` | Read-only source availability/count report | Nothing written |
 | **Catalog** | `python -m agents_memory ingest catalog` | `chats-index.md` + `entities/chat-source-<id>.md` | Delete cards; rebuild index |
 | **Extract** | `python -m agents_memory ingest extract [--source ID]` | `staging/ingest/<id>/captured.md` | Delete staging file |
 | **Distill** | MCP `distill_batch` / `auto_distill` / skill `memory-distill` | Typed markdown in `concepts/`, `notes/`, etc. | Edit or delete memory file |
 
-Run both catalog and extract: `python -m agents_memory ingest run`. Status: `python -m agents_memory ingest status` → `ingest/state.json` plus staging nag.
+Run both catalog and extract: `python -m agents_memory ingest run`. Status: `python -m agents_memory ingest status` → `ingest/state.json` plus staging nag. Discovery: `python -m agents_memory ingest detect [--json]` probes well-known local AI-tool locations read-only (directory metadata only, zero writes, no transcript-content reads) and reports source availability, artifact counts, byte sizes, estimated chats, and sample files.
 
 Distill is intentional human/agent work — no auto-promotion to memory. Use `get_staging_inbox` (grouped by source) then `distill_batch` with `source_path` on each item.
 
@@ -22,7 +23,7 @@ Distill is intentional human/agent work — no auto-promotion to memory. Use `ge
 
 | Who | Phases | Why |
 |-----|--------|-----|
-| **Python (this repo)** | Catalog + extract | Cheap, deterministic: walk paths, parse json/jsonl, pull titles, drop tool calls / assistant blobs / PII / how-tos, dedupe, cap bullets → **clean staging** |
+| **Python (this repo)** | Detect + catalog + extract | Cheap, deterministic: stat source metadata, walk paths, parse json/jsonl, pull titles, drop tool calls / assistant blobs / PII / how-tos, dedupe, cap bullets → **clean staging** |
 | **Agent (you)** | Distill | Judgment: durable fact vs noise, pick `kind` + `name`, promote or discard |
 
 Extract is not “the AI reads raw graves.” Distill is not “Python guesses memory.” Staging is the handoff: filtered bullets in, typed markdown out.
@@ -164,7 +165,7 @@ Per-source `"extract_max_bullets"` overrides the global cap.
 
 ## CLI and MCP
 
-Catalog and extract are **CLI** (`python -m agents_memory ingest catalog|extract|status`). They are not MCP tools.
+Detect, catalog, and extract are **CLI** (`python -m agents_memory ingest detect|catalog|extract|status`). Catalog/extract are not MCP tools; `detect_import_sources` is additionally exposed as a read-only MCP discovery tool.
 
 Distill stays on MCP: `get_staging_inbox`, `distill_batch`, `auto_distill` (see [`MCP.md`](MCP.md)).
 

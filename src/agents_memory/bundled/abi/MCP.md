@@ -115,6 +115,12 @@ Rewrite always-on injection (your Agent hosts, `~/.agents/`, registered repo `.a
 
 Follow explicit frontmatter relations (`refs`, `supersedes`, `same_as`, `at_project`) from a `search_memory` hit id.
 
+### `detect_import_sources(home_dir="", extra_roots=[])`
+
+Read-only discovery of local AI memory and chat-history import sources. Probes standard Cursor, Claude Code, Antigravity, VS Code/Copilot, Codex, and ChatGPT-export locations across Windows, macOS, and Linux home/application-data layouts. Detection uses directory iteration plus `stat` metadata only: import files are never opened or parsed, content and secrets are never exposed, and no files or caches are written.
+
+Returns a JSON list in fixed source order. Each row has `source`, `label`, `available`, `path`, `item_count`, `total_bytes`, `estimated_chats`, and `sample_files` (at most five artifact paths). `path` is the first probe root containing artifacts, or the first candidate root when unavailable. `item_count` counts importable artifact files; `estimated_chats` is a conservative metadata-only estimate. `home_dir` isolates probing to one user tree; `extra_roots` adds folders scanned recursively for ChatGPT `conversations*.json` exports.
+
 ### `memory_zoom(node_id="root", depth=1, query="", output_format="json")`
 
 Read-only hierarchical zoom over the active memory root: root summary → domain/category → file/topic → section/bullet. Node ids are `root`, `domain:<name>`, `file:<relative-path>`, `section:<relative-path>#<heading>`, and `bullet:<relative-path>:<line>`. File nodes carry title, one-line summary, and line count; section/bullet nodes carry exact `<file_id>:<line>` refs. `depth` controls descendant expansion, `query` filters descendants case-insensitively, and `output_format` is `json` or `markdown`. Unknown node ids and path traversal fail loudly.
@@ -133,7 +139,7 @@ Source: `rules/HARD.md` in the user store (global) and `projects/<slug>/RULES.md
 ## Related surfaces (not this MCP)
 
 - **CLI vault CRUD**: `search` / `add` / `read` / `write` / `delete` / `related` mirror these tools for humans and scripts.
-- **Ingest** (`catalog` / `extract` / `status`): CLI `python -m agents_memory ingest`. Chat graves stay on the workstation.
+- **Ingest** (`detect` / `catalog` / `extract` / `status`): CLI `python -m agents_memory ingest`. Chat graves stay on the workstation.
 - **Index rebuild**: CLI `python -m agents_memory rebuild-index` (MCP start already rebuilds).
 - **Session reads** (`session_snap` / `session_grep` / `session_tail`): [agents-traces](https://github.com/Lolaplex/agents-traces).
 - **Cloud mirror**: moved to the `agents-sync` package (`connect` / `status` / `sync` / `push` / `pull` / `serve`). MCP tools still read and write **local** markdown; the bundle is push/pull only.

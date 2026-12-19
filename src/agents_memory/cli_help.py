@@ -217,8 +217,8 @@ def full_spec() -> dict[str, Any]:
             "usage": "python -m agents_memory distill [--auto]",
         },
         "ingest": {
-            "description": "Catalog references, extract to staging, status. Distill via MCP/CLI distill.",
-            "usage": "python -m agents_memory ingest {catalog,extract,run,status}",
+            "description": "Detect import sources, catalog references, extract to staging, status. Distill via MCP/CLI distill.",
+            "usage": "python -m agents_memory ingest {catalog,detect,extract,run,status}",
             "aliases": ["ingest-chats→catalog"],
         },
         "consolidate": {
@@ -312,6 +312,17 @@ def full_spec() -> dict[str, Any]:
                     sub, name=f"skills {sub_name}", description=sub.description or ""
                 )
     commands["skills"]["subcommands"] = skills_subs
+
+    from .ingest import build_parser as build_ingest_parser
+
+    ingest_subs: dict[str, Any] = {}
+    for action in build_ingest_parser()._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for sub_name, sub in action.choices.items():
+                ingest_subs[sub_name] = cli_spec(
+                    sub, name=f"ingest {sub_name}", description=sub.description or ""
+                )
+    commands["ingest"]["subcommands"] = ingest_subs
 
     # Back-compat keys (older agents/skills scrape these).
     scripts_no_flags = {

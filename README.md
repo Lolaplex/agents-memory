@@ -101,6 +101,7 @@ Primary surface. Agents talk to the vault here — not via scraping CLI help.
 | `search_memory` | Exact substring, then FTS5 fill. Not chat graves. Known slug → `get_project_memories`. |
 | `get_related` | Follow frontmatter `refs` / `supersedes` / `same_as` from a hit id |
 | `memory_zoom` | Hierarchical zoom tree: root → domain → file → section/bullet |
+| `detect_import_sources` | Read-only local AI memory/chat import-source discovery |
 | `add_memory` | File a typed fact; verified write receipt; auto-syncs inject |
 | `read_memory_file` / `write_memory_file` | Raw file by id (`user/USER.md`, `project/<slug>/…`). Writes return a verified receipt |
 | `get_project_memories` | One slug’s in-tree memory (call when opening a repo) |
@@ -110,7 +111,7 @@ Primary surface. Agents talk to the vault here — not via scraping CLI help.
 | `sync_local_agents_md` | Rewrite always-on inject |
 | `propose_rule` | Propose a hard rule into staging (the user applies it) |
 
-Seventeen tools. Full contract: [`abi/MCP.md`](abi/MCP.md). Session snap/grep/tail live on **agents-traces**.
+Eighteen tools. Full contract: [`abi/MCP.md`](abi/MCP.md). Session snap/grep/tail live on **agents-traces**.
 
 ### Hard rules
 
@@ -127,7 +128,7 @@ Ops / install / batch. Humans and agents rarely need the vault CRUD verbs — th
 | `agents-memory sync [--init] [--push]` | Always-on inject, first-run scaffold, optional mirror push |
 | `agents-memory inventory [--register …] [--repair-moved]` | Disk vs `PROJECTS.md`; register or fix moved clones |
 | `agents-memory search` / `add` / `read` / `write` / `delete` / `related` / `zoom` | MCP vault mirrors (scripts / no-MCP hosts) |
-| `agents-memory ingest catalog\|extract\|status` | Chat catalog and staging extract |
+| `agents-memory ingest detect\|catalog\|extract\|status` | Read-only import-source discovery, chat catalog, and staging extract |
 | `agents-memory distill [--auto]` | Staging inbox / noise pass |
 | `agents-memory context [--project X] [--format md\|json]` | Rendered hard rules |
 | `agents-memory rules show\|add\|edit\|remove\|set\|check` | Edit hard rules (budgeted) |

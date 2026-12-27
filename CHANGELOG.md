@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `add_memory` and `write_memory_file` (Python, MCP, and CLI) return a verified write receipt after reading the persisted file back: stable id and path, SHA-256 of the raw bytes, byte count, and a UTC timestamp. The Python value is still the memory id string. MCP and CLI keep the `Saved to` / `Saved and synced` / `Wrote` line and add the receipt JSON.
 
 ### Fixed
+- Tests run in a throwaway home. A local test run used to rewrite the MCP configs, rules and skills of every agent installed on the machine.
+- Without agents-workspace installed, memory is read from and written to the owner's folder (`users/<uid>/`) instead of starting a second, blank profile in `<host>/memory`.
 - Planeless shared-workspace turns now label, scan, and index `<ws>/memory` as workspace memory instead of relabeling it as private user memory; ambient shared turns still build no user-plane index or cache.
 - Cold or stale FTS indexes no longer reduce `search_memory` to exact one-line substring matching: the ranked lane is rebuilt on demand, exact-only fallback after an index failure is reported on stderr instead of silent, and ranked rows are plane-gated before resolution.
 - FTS tie ranks use stored file mtime as a recency tie-break, and computed FTS snippets are propagated instead of discarded.

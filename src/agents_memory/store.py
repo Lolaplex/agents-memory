@@ -86,8 +86,25 @@ class _StandaloneWorkspace:
         elif ws_id:
             ws_dir = host_dir / "workspaces" / ws_id
         else:
-            ws_dir = host_dir
+            ws_dir = _owner_dir(host_dir) or host_dir
         return cls(ws_dir, host_dir)
+
+
+def _owner_dir(host_dir: Path) -> Path | None:
+    """The owner's own folder, or ``None`` on a host without user folders.
+
+    Without agents-workspace this module used to start a second, blank profile
+    in ``<host>/memory`` next to the real one.
+    """
+    try:
+        config = json.loads((host_dir / "agents.json").read_text(encoding="utf-8"))
+        uid = str(config.get("owner_user") or "")
+    except (OSError, ValueError, AttributeError):
+        return None
+    user_dir = host_dir / "users" / uid
+    if not uid or Path(uid).name != uid or not (user_dir / "user.json").is_file():
+        return None
+    return user_dir
 
 
 def _explicit_memory_path() -> bool:

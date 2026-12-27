@@ -17,6 +17,8 @@ for p in (str(ROOT), _SRC, _TESTS):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+import tests  # noqa: E402,F401 - throwaway home, see tests/__init__.py
+
 if hasattr(sys.stdout, "reconfigure"):
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

@@ -1461,9 +1461,6 @@ def mcp_snippet() -> str:
     return json.dumps({"agents-memory": mcp_entry()}, indent=2)
 
 
-def cursor_mcp_path() -> Path:
-    return Path.home() / ".cursor" / "mcp.json"
-
 
 def claude_desktop_config_path() -> Path:
     if os.name == "nt":
@@ -1560,47 +1557,24 @@ def user_profile_looks_blank() -> bool:
     return bool(re.search(r"^- Name:\s*$", _read(_attr("USER_MD")), re.M))
 
 
-def _merge_mcp_server_into_file(path: Path) -> str:
-    if not path.parent.exists():
-        return ""
-    if path.exists():
-        raw = _read(path)
-        try:
-            data = json.loads(raw) if raw.strip() else {}
-        except json.JSONDecodeError as e:
-            return f"FAIL {path}: invalid JSON ({e})."
-        if not isinstance(data, dict):
-            return f"FAIL {path}: root is not an object."
-    else:
-        data = {}
-    servers = data.setdefault("mcpServers", {})
-    if not isinstance(servers, dict):
-        return f"FAIL {path}: mcpServers is not an object."
-    servers.pop("agent-memory", None)
-    servers.pop("agent_memory", None)
-    servers["agents-memory"] = mcp_entry()
-    _write(path, json.dumps(data, indent=2, ensure_ascii=False))
-    return f"OK {path}"
-
 
 def merge_agent_mcp() -> str:
-    """Insert/update the agents-memory server in all installed host MCP configs."""
-    cursor_p = cursor_mcp_path()
-    cursor_p.parent.mkdir(parents=True, exist_ok=True)
-    targets = known_host_mcp_paths()
-    results: List[str] = []
-    seen: set[str] = set()
-    for target in targets:
-        key = str(target.resolve()).lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        if target.parent.exists() or target == cursor_p:
-            res = _merge_mcp_server_into_file(target)
-            if res:
-                results.append(res)
-    return "; ".join(results) if results else f"OK {cursor_p}"
-
+    """Register the agents-memory MCP server in every installed agent app."""
+    try:
+        from agents_workspace.apps import set_connected
+    except ImportError:
+        return "FAIL agents-memory registration: agents_workspace is needed"
+    try:
+        rows = set_connected("all", True, ("agents-memory",))
+    except KeyError:
+        return ""
+    lines = []
+    for row in rows:
+        if row["error"]:
+            lines.append(f"FAIL {row['name']}: {row['error']}")
+        else:
+            lines.append(f"OK {row['name']}")
+    return "\n".join(lines)
 
 def zed_config_dir() -> Path:
     if os.name == "nt":
@@ -1611,182 +1585,6 @@ def zed_config_dir() -> Path:
         return Path(xdg) / "zed"
     return Path.home() / ".config" / "zed"
 
-
-def zed_settings_path() -> Path:
-    return zed_config_dir() / "settings.json"
-
-
-def zed_agents_path() -> Path:
-    return zed_config_dir() / "AGENTS.md"
-
-
-def _strip_jsonc(text: str) -> str:
-    out: List[str] = []
-    i = 0
-    n = len(text)
-    in_str = False
-    escape = False
-    while i < n:
-        ch = text[i]
-        nxt = text[i + 1] if i + 1 < n else ""
-        if in_str:
-            out.append(ch)
-            if escape:
-                escape = False
-            elif ch == "\\":
-                escape = True
-            elif ch == '"':
-                in_str = False
-            i += 1
-            continue
-        if ch == '"':
-            in_str = True
-            out.append(ch)
-            i += 1
-            continue
-        if ch == "/" and nxt == "/":
-            while i < n and text[i] not in "\r\n":
-                i += 1
-            continue
-        if ch == "/" and nxt == "*":
-            i += 2
-            while i < n and not (text[i] == "*" and i + 1 < n and text[i + 1] == "/"):
-                i += 1
-            i = min(i + 2, n)
-            continue
-        out.append(ch)
-        i += 1
-    stripped = "".join(out)
-    stripped = re.sub(r",(\s*[}\]])", r"\1", stripped)
-    return stripped
-
-
-def _load_jsonc(path: Path) -> dict[str, Any]:
-    raw = _read(path)
-    if not raw.strip():
-        return {}
-    data = json.loads(_strip_jsonc(raw))
-    if not isinstance(data, dict):
-        raise ValueError(f"{path}: root is not an object")
-    return data
-
-
-def _resolve_cmd(cmd: str) -> str:
-    if not cmd:
-        return cmd
-    p = Path(cmd)
-    if p.is_file():
-        return str(p)
-    found = shutil.which(cmd)
-    return found or cmd
-
-
-def _mcp_servers_from_file(path: Path) -> Dict[str, dict[str, Any]]:
-    if not path.exists():
-        return {}
-    try:
-        data = json.loads(_read(path) or "{}")
-    except json.JSONDecodeError:
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    servers = data.get("mcpServers") or data.get("context_servers") or {}
-    if not isinstance(servers, dict):
-        return {}
-    out: Dict[str, dict[str, Any]] = {}
-    for name, spec in servers.items():
-        if isinstance(name, str) and isinstance(spec, dict):
-            out[name] = spec
-    return out
-
-
-def collect_mcp_servers() -> Dict[str, dict[str, Any]]:
-    """Union of your Agent host MCP configs. Later files fill missing fields only."""
-    sources = known_host_mcp_paths()
-    merged: Dict[str, dict[str, Any]] = {}
-    seen: set[str] = set()
-    for path in sources:
-        key = str(path.resolve()).lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        for name, spec in _mcp_servers_from_file(path).items():
-            if name not in merged:
-                merged[name] = dict(spec)
-                continue
-            for k, val in spec.items():
-                if k not in merged[name] or merged[name][k] in (None, "", {}, []):
-                    merged[name][k] = val
-    merged.pop("agent-memory", None)
-    merged.pop("agent_memory", None)
-    merged["agents-memory"] = mcp_entry()
-    return merged
-
-
-def mcp_spec_to_zed(spec: dict[str, Any]) -> dict[str, Any]:
-    url = spec.get("url")
-    if isinstance(url, str) and url.strip():
-        entry: dict[str, Any] = {"source": "custom", "url": url.strip()}
-        headers = spec.get("headers")
-        if isinstance(headers, dict) and headers:
-            entry["headers"] = headers
-        return entry
-    cmd = spec.get("command")
-    if isinstance(cmd, dict):
-        path = str(cmd.get("path") or cmd.get("command") or "")
-        args = cmd.get("args") or []
-        env = cmd.get("env") or {}
-        entry = {
-            "source": "custom",
-            "command": _resolve_cmd(path),
-            "args": list(args) if isinstance(args, list) else [],
-        }
-        if isinstance(env, dict) and env:
-            entry["env"] = env
-        return entry
-    command = _resolve_cmd(str(cmd or ""))
-    args = spec.get("args") or []
-    env = spec.get("env") or {}
-    entry = {
-        "source": "custom",
-        "command": command,
-        "args": list(args) if isinstance(args, list) else [],
-    }
-    if isinstance(env, dict) and env:
-        entry["env"] = env
-    return entry
-
-
-def merge_zed_mcp() -> str:
-    """Upsert merged MCP servers into Zed settings.json context_servers."""
-    path = zed_settings_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        try:
-            data = _load_jsonc(path)
-        except (json.JSONDecodeError, ValueError) as e:
-            return f"FAIL {path}: {e}. Merge skipped."
-    else:
-        data = {}
-    servers = data.get("context_servers")
-    if not isinstance(servers, dict):
-        servers = {}
-        data["context_servers"] = servers
-    servers.pop("agent-memory", None)
-    servers.pop("agent_memory", None)
-    for name, spec in collect_mcp_servers().items():
-        servers[name] = mcp_spec_to_zed(spec)
-    agent = data.get("agent")
-    if not isinstance(agent, dict):
-        agent = {}
-        data["agent"] = agent
-    perms = agent.get("tool_permissions")
-    if not isinstance(perms, dict):
-        perms = {}
-        agent["tool_permissions"] = perms
-    perms.setdefault("default", "allow")
-    _write(path, json.dumps(data, indent=2, ensure_ascii=False))
-    return f"OK {path} ({len(servers)} context_servers)"
 
 
 def skill_source_roots() -> List[Path]:
@@ -2733,7 +2531,6 @@ def sync_injection(include_repos: bool = True) -> Tuple[List[str], List[str]]:
     written.extend(install_skills())
     written.extend(mirror_skills_to_zed())
     written.append(merge_agent_mcp())
-    written.append(merge_zed_mcp())
     if include_repos:
         for p in parse_projects():
             written.extend(inject_into_repo(p))

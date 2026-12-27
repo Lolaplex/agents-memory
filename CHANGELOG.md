@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `merge_agent_mcp` now delegates MCP registration to `agents_workspace.apps.set_connected`; the package's own JSONC/Zed merging copy is deleted and Zed tool permissions are no longer touched.
+
 ### Added
 - Unified cross-plane omnisearch (`agents-memory#371`): `agents_memory.omnisearch` searches memory exact/FTS/hybrid retrieval, hierarchical tree domain/file/section nodes, local workspace JSONL traces, and workspace markdown docs, then fuses the plane lanes with reciprocal rank fusion (`k=60`) into uniform `plane`/`id`/`title`/`snippet`/`score`/`ref` hits. CLI `omnisearch QUERY [--planes memory,tree,traces,docs] [--limit N] [--project SLUG] [--json]` and read-only MCP `omnisearch` expose the same backend; missing optional trace/docs directories are skipped cleanly.
 - Universal import-source discovery (`agents-memory#360`): `agents_memory.import_detect` probes Cursor, Claude Code, Antigravity, VS Code/Copilot, Codex, and ChatGPT exports across Windows, macOS, and Linux data layouts using directory metadata only. CLI `ingest detect [--json]` and MCP `detect_import_sources` report availability, probe path, artifact counts, total bytes, estimated chats, and sample files without opening transcript content or writing caches/state.

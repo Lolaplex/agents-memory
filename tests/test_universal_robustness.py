@@ -102,26 +102,6 @@ class UniversalRobustnessTests(unittest.TestCase):
         self.assertTrue(target.exists())
         self.assertTrue(len(target.read_text(encoding="utf-8").strip()) > 0)
 
-    def test_legacy_mcp_cleanup(self):
-        mcp_file = self.root / "mcp.json"
-        initial_data = {
-            "mcpServers": {
-                "agent-memory": {"command": "python", "args": ["-m", "agent_memory"]},
-                "agent_memory": {"command": "python", "args": ["-m", "agent_memory"]},
-                "fetch": {"command": "python", "args": ["-m", "mcp_server_fetch"]},
-            }
-        }
-        mcp_file.write_text(json.dumps(initial_data), encoding="utf-8")
-        res = store._merge_mcp_server_into_file(mcp_file)
-        self.assertIn("OK", res)
-
-        updated = json.loads(mcp_file.read_text(encoding="utf-8"))
-        servers = updated["mcpServers"]
-        self.assertNotIn("agent-memory", servers)
-        self.assertNotIn("agent_memory", servers)
-        self.assertIn("agents-memory", servers)
-        self.assertIn("fetch", servers)
-
     def test_priority_project_over_user_memory(self):
         # Create a user concept and a project plan
         store.add_memory("User level fact", kind="concept", name="auth")

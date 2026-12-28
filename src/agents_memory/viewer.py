@@ -64,7 +64,7 @@ def _md_to_html(md_text: str) -> str:
             continue
 
         # Close list if not a list item
-        if in_list and not (stripped.startswith("- ") or stripped.startswith("* ") or re.match(r"^\d+\.\s", stripped)):
+        if in_list and not (stripped.startswith(("- ", "* ")) or re.match(r"^\d+\.\s", stripped)):
             out.append("</ul>")
             in_list = False
 
@@ -87,7 +87,7 @@ def _md_to_html(md_text: str) -> str:
             out.append(f"<h4>{html.escape(stripped[5:])}</h4>")
         elif stripped.startswith("> "):
             out.append(f"<blockquote>{html.escape(stripped[2:])}</blockquote>")
-        elif stripped.startswith("- ") or stripped.startswith("* "):
+        elif stripped.startswith(("- ", "* ")):
             if not in_list:
                 out.append("<ul>")
                 in_list = True
@@ -517,7 +517,7 @@ class MemoryViewerHandler(http.server.BaseHTTPRequestHandler):
             doc_id = path[len("/doc/"):]
             hits = search_hybrid(doc_id, limit=1)
             if hits:
-                related = get_related(hits[0]["id"])
+                get_related(hits[0]["id"])
                 md_text = f"# {hits[0]['title']}\n\n" + json.dumps(hits[0].get("frontmatter", {}), indent=2)
                 content_html = _md_to_html(md_text)
                 self._send_html(_generate_page_html(hits[0]["title"], content_html))

@@ -224,7 +224,7 @@ def extract_skill_rules(name: str, skill_file: Path, intensity: str = "full") ->
         bullets = []
         for line in section_text.splitlines():
             s = line.strip()
-            if s.startswith("- ") or s.startswith("* "):
+            if s.startswith(("- ", "* ")):
                 bullet = s[2:].strip()
                 if bullet:
                     bullets.append(bullet)

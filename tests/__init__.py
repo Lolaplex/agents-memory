@@ -19,7 +19,7 @@ if _SRC not in sys.path:
 tempfile.tempdir = os.path.realpath(tempfile.gettempdir())
 _HOME = tempfile.mkdtemp(prefix="agents-memory-home-")
 atexit.register(shutil.rmtree, _HOME, ignore_errors=True)
-for _key in [k for k in os.environ if k.startswith("AGENTS_") or k.startswith("XDG_")]:
+for _key in [k for k in os.environ if k.startswith(("AGENTS_", "XDG_"))]:
     del os.environ[_key]
 os.environ.update(
     HOME=_HOME,

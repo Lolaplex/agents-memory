@@ -194,7 +194,7 @@ def assert_agent_write_allowed(path: Path) -> None:
 
 def _rule_line(raw: str) -> str:
     stripped = raw.strip()
-    if not stripped or stripped.startswith("#") or stripped.startswith("<!--"):
+    if not stripped or stripped.startswith(("#", "<!--")):
         return ""
     return _LIST_PREFIX_RE.sub("", stripped).strip()
 

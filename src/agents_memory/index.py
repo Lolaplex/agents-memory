@@ -187,7 +187,7 @@ def parse_frontmatter_and_content(text: str) -> tuple[dict[str, Any], str, str, 
         line_str = line.strip()
         if not title and line_str.startswith("# "):
             title = line_str[2:].strip()
-        elif line_str.startswith("## ") or line_str.startswith("### "):
+        elif line_str.startswith(("## ", "### ")):
             headings.append(line_str.lstrip("#").strip())
 
     if not title:
@@ -471,7 +471,7 @@ def upsert_document(path: Path, db_path: Path | None = None) -> bool:
 
 def remove_document(doc_id: str, db_path: Path | None = None) -> bool:
     """Delete one file's index rows after the file is gone. Idempotent."""
-    proj, kind = _doc_id_parts(doc_id)
+    _proj, kind = _doc_id_parts(doc_id)
     if kind not in ("user", "workspace", "project"):
         return False
     target_path = Path(db_path) if db_path is not None else _db_path_for_doc_id(doc_id)
@@ -791,7 +791,7 @@ def get_related(
         conn.close()
         return {"id": memory_id, "explicit_relations": {}, "related_documents": []}
 
-    doc_id, title, proj, fm_json, headings_str, content = row
+    doc_id, title, _proj, fm_json, headings_str, content = row
     fm = json.loads(fm_json) if fm_json else {}
 
     # 1. Backlink discovery across documents table

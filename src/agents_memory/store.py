@@ -1807,9 +1807,7 @@ def discover_ide_workspaces() -> list[Path]:
                 if proj.is_dir():
                     name = proj.name
                     if (
-                        name.startswith("c-Users-")
-                        or name.startswith("c--")
-                        or name.startswith("Users-")
+                        name.startswith(("c-Users-", "c--", "Users-"))
                     ):
                         parts = name.split("-")
                         if (
@@ -2391,7 +2389,7 @@ def repair_instruction_stub(directory: Path) -> list[str]:
         and not _bound_to(claude, agents)
     ):
         claude.unlink()
-    bound, method = bind_to(claude, agents)
+    bound, _method = bind_to(claude, agents)
     return [bound] if bound else []
 
 
@@ -3976,7 +3974,7 @@ def distill_batch(items: list[dict[str, Any]], auto_sync: bool | None = None) ->
         name = str(item.get("name") or "")
         coll = str(item.get("collection") or "")
         try:
-            loc, rem = promote_bullet(
+            _loc, _rem = promote_bullet(
                 bullet=bullet,
                 kind=kind,
                 name=name,
@@ -4041,7 +4039,7 @@ def auto_distill(
             # Epoch questions hold local bytes the new epoch must not auto-publish
             # or discard. The agent re-adds them with add/write.
             src_norm = str(src_path).replace("\\", "/")
-            if src_norm.endswith("/epoch-questions.md") or src_norm.endswith("epoch-questions.md"):
+            if src_norm.endswith(("/epoch-questions.md", "epoch-questions.md")):
                 unclassified_candidates.append(
                     {
                         "bullet": bullet_text,

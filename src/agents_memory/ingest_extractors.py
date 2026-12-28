@@ -282,7 +282,7 @@ def _extract_brain_artifact_bullets(brain: Path, title: str) -> list[str]:
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
-            if not (line.startswith("- ") or line.startswith("* ")):
+            if not (line.startswith(("- ", "* "))):
                 continue
             text = scrub(line[2:])
             text = re.sub(r"^\[[xX ]\]\s*", "", text).strip()

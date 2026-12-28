@@ -367,7 +367,7 @@ class AddMemoryTests(unittest.TestCase):
             (claude_home / "CLAUDE.md").write_text("# graphify\n", encoding="utf-8")
             canonical = claude_home / "canonical.md"
             canonical.write_text(f"{store.MARKER}\n\nName: Tester\n\n{store.MARKER_END}\n", encoding="utf-8")
-            written, warnings = store.bind_claude_home(canonical)
+            written, _warnings = store.bind_claude_home(canonical)
             claude_text = (claude_home / "CLAUDE.md").read_text(encoding="utf-8")
             self.assertIn("graphify", claude_text)
             self.assertIn(store.MARKER, claude_text)
@@ -621,14 +621,14 @@ class RegisterBootstrapTests(unittest.TestCase):
         with patch.object(store, "USER_MEMORY", user), patch.object(
             store, "AGENTS_RULES", rules_dir
         ), patch.object(store, "sync_injection", lambda **k: ([], [])):
-            pref_loc = store.add_memory("Always use Tailwind v3", kind="preference", auto_sync=False)
+            store.add_memory("Always use Tailwind v3", kind="preference", auto_sync=False)
             self.assertTrue(Path(user / "notes" / "preferences" / "preferences.md").exists())
             self.assertIn("Always use Tailwind v3", Path(user / "notes" / "preferences" / "preferences.md").read_text(encoding="utf-8"))
 
-            rule_loc = store.add_memory("Run commands automatically", kind="rule", name="run-cmd", auto_sync=False)
+            store.add_memory("Run commands automatically", kind="rule", name="run-cmd", auto_sync=False)
             self.assertTrue(Path(rules_dir / "run-cmd.mdc").exists())
 
-            conv_loc = store.add_memory("Use snake_case for python functions", kind="convention", auto_sync=False)
+            store.add_memory("Use snake_case for python functions", kind="convention", auto_sync=False)
             self.assertTrue(Path(user / "notes" / "conventions" / "conventions.md").exists())
 
     def test_project_staging_collection(self):

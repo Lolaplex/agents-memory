@@ -308,9 +308,7 @@ def adapter_project(store: Store | dict[str, Any]) -> str:
 def user_plane_legally_visible(ms=None) -> bool:
     """True only for the active actor/user plane — never ambient shared-room owner state."""
     ms = ms or _memory_store_obj()
-    if ms.is_shared_workspace and ms.user_plane is None:
-        return False
-    return True
+    return not (ms.is_shared_workspace and ms.user_plane is None)
 
 
 def store_visible(

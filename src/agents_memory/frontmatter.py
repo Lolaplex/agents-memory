@@ -162,8 +162,6 @@ def near_duplicate_stems(paths: Iterable) -> list[tuple[str, str]]:
             for pb, sb in stems[i + 1 :]:
                 if sa == sb:
                     continue
-                if sa.startswith(sb + "-") or sa.startswith(sb + "_") or sb.startswith(
-                    sa + "-"
-                ) or sb.startswith(sa + "_"):
+                if sa.startswith((sb + "-", sb + "_")) or sb.startswith((sa + "-", sa + "_")):
                     pairs.append((str(pa), str(pb)))
     return pairs

@@ -188,9 +188,7 @@ def is_secret_or_env_path(path: Path | str) -> bool:
         return True
     if p.suffix.lower() in SECRET_EXTENSIONS:
         return True
-    if any(part.lower() in (".ssh", ".gnupg", "secrets") for part in p.parts):
-        return True
-    return False
+    return bool(any(part.lower() in (".ssh", ".gnupg", "secrets") for part in p.parts))
 
 CODEISH = re.compile(
     r"^\s*(def |class |import |from |function |const |let |var |#include )",
@@ -235,9 +233,7 @@ def keep_user_line(title: str, text: str) -> bool:
     if CODEISH.search(text) and len(text) > 120:
         return False
     is_noise, _ = is_ephemeral_noise(text)
-    if is_noise:
-        return False
-    return True
+    return not is_noise
 
 
 def clip(text: str, n: int = 120) -> str:

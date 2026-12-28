@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import glob
 import json
-import sys
 import os
+import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 from . import store as _store
-from .store import EXAMPLES, _read
+from .store import _read
 
 
 def __getattr__(name: str):
@@ -30,10 +30,10 @@ def _expand(path: str) -> Path:
     return Path(os.path.expandvars(os.path.expanduser(raw)))
 
 
-def _expand_glob(pattern: str) -> List[Path]:
+def _expand_glob(pattern: str) -> list[Path]:
     pat = str(pattern).replace("%APPDATA%", os.environ.get("APPDATA") or "")
     pat = os.path.expanduser(pat)
-    out: List[Path] = []
+    out: list[Path] = []
     for hit in glob.glob(pat):
         p = Path(hit)
         if p.exists():
@@ -90,9 +90,9 @@ def normalize_ingest(raw: dict[str, Any]) -> dict[str, Any]:
     """Accept legacy split keys or unified sources list."""
     defaults = ingest_defaults(raw)
     if raw.get("sources"):
-        sources: List[dict[str, Any]] = [_migrate_source(s) for s in raw["sources"]]
+        sources: list[dict[str, Any]] = [_migrate_source(s) for s in raw["sources"]]
         return {"version": int(raw.get("version") or 1), "sources": sources, **defaults}
-    sources: List[dict[str, Any]] = []
+    sources: list[dict[str, Any]] = []
     for item in raw.get("openai_export_dirs") or []:
         sources.append(
             {
@@ -130,17 +130,17 @@ def normalize_ingest(raw: dict[str, Any]) -> dict[str, Any]:
     return {"version": 1, "sources": sources, **defaults}
 
 
-INGEST_SOURCE_ID_ALIASES: Dict[str, str] = {
+INGEST_SOURCE_ID_ALIASES: dict[str, str] = {
     "agent-transcripts": "cursor",
     "cursor-transcripts": "cursor",
 }
 
 
-def migrate_ingest_legacy_ids() -> List[str]:
+def migrate_ingest_legacy_ids() -> list[str]:
     """Rename on-disk ingest artifacts when source ids change (called from sync)."""
-    from .store import USER_MEMORY, _read, _write
+    from .store import _read, _write
 
-    notes: List[str] = []
+    notes: list[str] = []
     staging_base = _attr("USER_MEMORY") / "staging" / "ingest"
     for old, new in INGEST_SOURCE_ID_ALIASES.items():
         if old == new:
@@ -191,7 +191,6 @@ def migrate_ingest_legacy_ids() -> List[str]:
 
 
 def load_ingest(path: Path | None = None) -> dict[str, Any]:
-    from .store import USER_MEMORY
 
     ingest_json = path or (_attr("USER_MEMORY") / "ingest.json")
     if ingest_json.is_file():
@@ -202,7 +201,7 @@ def load_ingest(path: Path | None = None) -> dict[str, Any]:
     return default_ingest()
 
 
-def list_sources(cfg: dict[str, Any] | None = None) -> List[dict[str, Any]]:
+def list_sources(cfg: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     cfg = cfg or load_ingest()
     return [s for s in cfg.get("sources") or [] if isinstance(s, dict) and s.get("id")]
 
@@ -214,7 +213,7 @@ def get_source(source_id: str, cfg: dict[str, Any] | None = None) -> dict[str, A
     return None
 
 
-def chat_sources(cfg: dict[str, Any] | None = None) -> List[dict[str, Any]]:
+def chat_sources(cfg: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Non-OpenAI sources that participate in chats-index (legacy name)."""
     return [
         s
@@ -223,19 +222,15 @@ def chat_sources(cfg: dict[str, Any] | None = None) -> List[dict[str, Any]]:
     ]
 
 
-def discover_openai_exports(cfg: dict[str, Any] | None = None) -> List[Path]:
+def discover_openai_exports(cfg: dict[str, Any] | None = None) -> list[Path]:
     src = get_source("openai-export", cfg)
     if not src:
         return []
     return resolve_source_roots(src)
 
 
-def resolve_source_paths(src: dict[str, Any]) -> List[Path]:
-    return resolve_source_roots(src)
-
-
-def resolve_source_roots(src: dict[str, Any]) -> List[Path]:
-    roots: List[Path] = []
+def resolve_source_roots(src: dict[str, Any]) -> list[Path]:
+    roots: list[Path] = []
     seen: set[str] = set()
     for item in src.get("paths") or []:
         raw = str(item)
@@ -259,10 +254,7 @@ def resolve_source_roots(src: dict[str, Any]) -> List[Path]:
                 continue
             kind = src.get("kind") or ""
             if kind == "openai-export":
-                if hit.is_dir() and any(hit.glob("conversations-*.json")):
-                    seen.add(key)
-                    roots.append(hit)
-                elif hit.is_file() and hit.suffix.lower() == ".zip":
+                if hit.is_dir() and any(hit.glob("conversations-*.json")) or hit.is_file() and hit.suffix.lower() == ".zip":
                     seen.add(key)
                     roots.append(hit)
                 continue

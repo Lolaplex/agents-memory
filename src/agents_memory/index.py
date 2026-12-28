@@ -258,25 +258,21 @@ def _workspace_sources() -> List[Tuple[str, Path, str]]:
     return sources
 
 
-def iter_index_sources(plane: str = "all") -> List[Tuple[str, Path, str]]:
+def iter_index_sources(plane: str = "all"):
     """Markdown sources for an FTS index as ``(doc_id, path, project)``.
 
     Plane is encoded in the document id: ``user/``, ``workspace/``, or
     ``project/<slug>/``. ``plane='user'`` is the private user/project index,
     ``plane='workspace'`` the workspace-plane index, and ``'all'`` is the
     legacy explicit-database view used by tests and direct callers.
+
+    Served from the shared corpus snapshot (``sources.corpus_snapshot``) —
+    one filesystem walk per generation feeds this, the exact-scan file list,
+    and the merge-tree staleness check (agents-brain#6).
     """
-    if plane == "user":
-        return _user_project_sources()
-    if plane == "workspace":
-        return _workspace_sources()
-    sources = _user_project_sources()
-    seen = {doc_id for doc_id, _path, _project in sources}
-    workspace_sources = _workspace_sources()
-    for row in workspace_sources:
-        if row[0] not in seen:
-            sources.append(row)
-    return sources
+    from . import sources
+
+    return sources.iter_index_sources(plane)
 
 
 def _default_index_planes() -> List[Tuple[Path, str]]:
@@ -296,7 +292,12 @@ def _is_index_stale_for_sources(
     if not target_path.is_file():
         return True
     expected: Dict[str, float] = {}
-    for doc_id, path, _project in sources:
+    for src in sources:
+        doc_id, path = src[0], src[1]
+        mtime_ns = getattr(src, "mtime_ns", 0)
+        if mtime_ns:
+            expected[doc_id] = mtime_ns / 1e9
+            continue
         try:
             expected[doc_id] = path.stat().st_mtime
         except OSError:
@@ -373,44 +374,47 @@ def _rebuild_index_file(
             Path(str(target_path) + suffix).unlink(missing_ok=True)
         conn = get_db(target_path)
 
-    records: List[Tuple[str, str, str, str, str, str, str, float]] = []
-    for doc_id, path, project in sources:
-        try:
-            mtime = path.stat().st_mtime
-            text = _read(path)
-        except OSError:
-            continue
-        fm, title, body, headings = parse_frontmatter_and_content(text)
-        records.append((
-            doc_id,
-            str(path.resolve()),
-            project,
-            title,
-            " | ".join(headings),
-            json.dumps(fm),
-            body,
-            mtime,
-        ))
+    try:
+        records: List[Tuple[str, str, str, str, str, str, str, float]] = []
+        for src in sources:
+            doc_id, path, project = src[0], src[1], src[2]
+            mtime_ns = getattr(src, "mtime_ns", 0)
+            try:
+                mtime = (mtime_ns / 1e9) if mtime_ns else path.stat().st_mtime
+                text = _read(path)
+            except OSError:
+                continue
+            fm, title, body, headings = parse_frontmatter_and_content(text)
+            records.append((
+                doc_id,
+                str(path.resolve()),
+                project,
+                title,
+                " | ".join(headings),
+                json.dumps(fm),
+                body,
+                mtime,
+            ))
 
-    with conn:
-        conn.execute("DELETE FROM documents;")
-        conn.execute("DELETE FROM documents_fts;")
-        conn.executemany(
-            """
-            INSERT INTO documents (id, file_path, project, title, headings, frontmatter_json, content, mtime)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?);
-            """,
-            records,
-        )
-        conn.executemany(
-            """
-            INSERT INTO documents_fts (id, title, headings, content)
-            VALUES (?, ?, ?, ?);
-            """,
-            [(r[0], r[3], r[4], r[6]) for r in records],
-        )
-
-    conn.close()
+        with conn:
+            conn.execute("DELETE FROM documents;")
+            conn.execute("DELETE FROM documents_fts;")
+            conn.executemany(
+                """
+                INSERT INTO documents (id, file_path, project, title, headings, frontmatter_json, content, mtime)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                records,
+            )
+            conn.executemany(
+                """
+                INSERT INTO documents_fts (id, title, headings, content)
+                VALUES (?, ?, ?, ?);
+                """,
+                [(r[0], r[3], r[4], r[6]) for r in records],
+            )
+    finally:
+        conn.close()
     duration_ms = (time.perf_counter() - t0) * 1000.0
     return {
         "indexed": len(records),

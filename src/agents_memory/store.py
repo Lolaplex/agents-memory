@@ -757,6 +757,12 @@ def _write(path: Path, content: str) -> None:
                 if attempt == 4:
                     path.write_text(content, encoding="utf-8")
                 time.sleep(0.02 * (attempt + 1))
+        try:
+            from . import sources as _sources
+
+            _sources.invalidate_path(path)
+        except Exception:
+            pass
     finally:
         if tmp_path.exists():
             try:
@@ -2949,50 +2955,35 @@ def project_slug_for_cwd(cwd: Optional[Path] = None) -> str:
 def iter_user_memory_files() -> List[Path]:
     """Markdown under the user-plane memory (``<ws>/memory`` when unsplit).
 
-    Uses the module-attr resolution chain so patched test/debug overrides
-    win, exactly like the legacy user store. Planeless shared turns have no
-    user corpus at all; their fallback ``USER_MEMORY`` path is workspace
-    memory and must not be relabeled as private user memory."""
-    ms = memory_store()
-    if _planeless_shared_workspace(ms):
-        return []
-    return [
-        p
-        for p in _markdown_under(_attr("USER_MEMORY"))
-        if "mirror" not in p.parts
-    ]
+    Served from the shared corpus snapshot (``sources.corpus_snapshot``) —
+    one walk per generation feeds this, FTS staleness and the merge-tree
+    check (agents-brain#6). Planeless shared turns have no user corpus at
+    all; their fallback ``USER_MEMORY`` path is workspace memory and must
+    not be relabeled as private user memory."""
+    from . import sources
+
+    return sources.memory_files_for("user")
 
 
 def iter_workspace_memory_files() -> List[Path]:
     """Markdown strictly under ``<ws>/memory`` — empty when unsplit solo (the
     workspace memory IS the user memory on unmigrated hosts)."""
-    ms = memory_store()
-    if not ms.has_split_user_plane and not _planeless_shared_workspace(ms):
-        return []
-    return [
-        p
-        for p in _markdown_under(ms.workspace_memory)
-        if "mirror" not in p.parts
-    ]
+    from . import sources
+
+    return sources.memory_files_for("workspace")
 
 
 _SEARCH_SCOPES = frozenset({"", "workspace", "user", "project", "all"})
 
 
 def iter_project_memory_files(slug: str = "") -> List[Path]:
-    files: List[Path] = []
-    for p in parse_projects():
-        if slug and p.slug != slug:
-            continue
-        if path_in_nonactive_user_plane(p.memory_dir):
-            continue
-        if p.path_obj.is_dir():
-            folder = p.path_obj / ".agents" / "memory"
-            files.extend(_markdown_under(folder))
-            continue
-        if p.detail_path.exists():
-            files.append(p.detail_path)
-    return files
+    """Markdown under registered projects' ``.agents/memory`` (snapshot-backed).
+
+    Projects without a memory dir contribute their ``detail_path`` stub —
+    same contract as the legacy walker."""
+    from . import sources
+
+    return sources.memory_files_for("project", slug)
 
 
 def iter_memory_files(project: str = "") -> List[Path]:
@@ -3104,18 +3095,28 @@ def _finish_store_write() -> None:
         pass
 
 
-def _read_cached_lines(path: Path) -> List[str]:
-    key = str(path.resolve())
-    try:
-        mtime = path.stat().st_mtime
-    except OSError:
-        return []
+def _read_cached_lines(path: Path, sig_ns: int | None = None) -> List[str]:
+    """Cached ``splitlines()`` for one file, validated by mtime signature.
+
+    Corpus-scan callers pass the snapshot's ``mtime_ns`` — zero syscalls.
+    Ad-hoc callers leave ``sig_ns`` None and pay one stat (same semantics
+    as the legacy resolve+stat check).
+
+    Keyed on ``str(path)``: corpus paths are canonical root-joined scan
+    paths, identical to ``str(path.resolve())`` without the syscall.
+    """
+    key = str(path)
+    if sig_ns is None:
+        try:
+            sig_ns = path.stat().st_mtime_ns
+        except OSError:
+            return []
     cached = _MEMORY_FILE_CACHE.get(key)
-    if cached is not None and cached[0] == mtime:
+    if cached is not None and cached[0] == sig_ns:
         return cached[1]
     text = _read(path)
     lines = text.splitlines()
-    _MEMORY_FILE_CACHE[key] = (mtime, lines)
+    _MEMORY_FILE_CACHE[key] = (sig_ns, lines)
     return lines
 
 
@@ -3427,6 +3428,9 @@ def search_memory(
     limit = max(1, limit)
     q = query.lower().strip()
     token = resolve_search_project(project)
+    from . import sources as _sources
+
+    snap = _sources.corpus_snapshot()
     files = _scoped_search_files(ms, scope, token)
     # Source files scan before generated projection copies (stable sort): when
     # both representations of one entity match, the source hit must win the
@@ -3436,8 +3440,11 @@ def search_memory(
     exact: List[dict[str, Any]] = []
     per_file: dict[str, int] = {}
     for ident, path in scan:
+        entry = snap.by_path.get(os.path.normcase(os.path.abspath(path)))
         n = 0
-        for i, line in enumerate(_read_cached_lines(path), 1):
+        for i, line in enumerate(
+            _read_cached_lines(path, entry.mtime_ns if entry else None), 1
+        ):
             if not q or q not in line.lower():
                 continue
             exact.append(_line_search_hit(ident, i, line))
@@ -3493,6 +3500,41 @@ def search_memory(
             if key in ranked_hit:
                 mapped[key] = ranked_hit[key]
         return mapped
+
+    # Merge-tree coverage lane (agents-brain#4): deterministic all-terms
+    # coverage over deduped content lines — surfaces the fact line even when
+    # bm25 ranking would bury it under a large corpus.
+    if len(hits) < limit:
+        try:
+            from . import mtree as _mtree
+
+            if _mtree.enabled():
+                _mtree.ensure_fresh_mtree()
+                for rank_i, (fid, lno, text, snip, mtime) in enumerate(
+                    _mtree.mtree_search(
+                        query, scope=scope, token=token, limit=limit
+                    ),
+                    1,
+                ):
+                    if len(hits) >= limit:
+                        break
+                    if not _fts_doc_allowed(fid, scope, token):
+                        continue
+                    canon = canonical_entity_key(fid)
+                    if canon in seen_files:
+                        continue
+                    hit = _line_search_hit(fid, lno, text)
+                    hit["snippet"] = snip
+                    hit["rank"] = rank_i
+                    hit["mtime"] = mtime
+                    hits.append(hit)
+                    seen_files.add(canon)
+        except Exception as exc:  # noqa: BLE001 - lane degrades, never kills search
+            print(
+                "agents-memory: merge-tree lane unavailable; continuing "
+                f"({type(exc).__name__}: {exc})",
+                file=sys.stderr,
+            )
 
     if len(hits) < limit:
         deferred: dict[str, dict[str, Any]] = {}
@@ -4110,6 +4152,12 @@ def delete_memory_file(file_id_or_path: str, auto_sync: Optional[bool] = None) -
         if not path.is_file():
             raise FileNotFoundError(f"Memory file not found: {file_id_or_path}")
         path.unlink()
+    try:
+        from . import sources as _sources
+
+        _sources.invalidate_path(path)
+    except Exception:
+        pass
     _index_remove(doc_id)
     clear_memory_cache()
     if auto_sync:

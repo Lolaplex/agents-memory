@@ -514,8 +514,13 @@ def main() -> int:
     except Exception:
         pass
     try:
-        from .index import rebuild_index
-        rebuild_index()
+        # Boot only verifies freshness: an unconditional rebuild_index()
+        # re-reads the whole corpus before mcp.run() can answer
+        # "initialize" — on large stores that outlives client handshake
+        # timeouts. search_hybrid already calls ensure_fresh_index()
+        # per query, so a stale index still self-heals on first use.
+        from .index import ensure_fresh_index
+        ensure_fresh_index()
     except Exception:
         pass
     rules_mod.refresh_instructions(mcp)

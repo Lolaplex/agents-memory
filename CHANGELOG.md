@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-28
+
 ### Added
 - Merge-tree coverage retrieval lane (`agents-brain#4`): `agents_memory.mtree` builds a plane-local eager merge tree over fact lines — coverage-boundary seeding descends the smallest subtrees whose manifest covers every query term to verbatim leaves. On a 30,240-note corpus it lifts `search_memory` recall from 0.20 to 0.997 hit-rate (0.971 adjusted MRR) at parity with the standalone benchmark arm. `AGENTS_MEMORY_MTREE=0` disables.
 
@@ -216,7 +218,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Initial release of local markdown memory and FastMCP server.
 
-[Unreleased]: https://github.com/Lolaplex/agents-memory/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/Lolaplex/agents-memory/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/Lolaplex/agents-memory/compare/v1.3.0...v1.5.0
+[1.3.0]: https://github.com/Lolaplex/agents-memory/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Lolaplex/agents-memory/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/Lolaplex/agents-memory/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/Lolaplex/agents-memory/compare/v1.0.2...v1.1.0

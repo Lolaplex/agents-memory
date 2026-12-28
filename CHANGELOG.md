@@ -7,8 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Merge-tree coverage retrieval lane (`agents-brain#4`): `agents_memory.mtree` builds a plane-local eager merge tree over fact lines — coverage-boundary seeding descends the smallest subtrees whose manifest covers every query term to verbatim leaves. On a 30,240-note corpus it lifts `search_memory` recall from 0.20 to 0.997 hit-rate (0.971 adjusted MRR) at parity with the standalone benchmark arm. `AGENTS_MEMORY_MTREE=0` disables.
+
 ### Changed
+- Retrieval refactored into named modules: `agents_memory.retrieval` (explicit waterfall — exact scan → merge-tree coverage → FTS5/TF-IDF/dense RRF fill — over a shared `SearchContext`), `agents_memory.placement` (memory placement as a named resolver table), and `agents_memory.paths` (the `file_id`/`resolve_memory_path` security boundary). `search_memory` is now ~10 lines of orchestration; ~250 lines of dead code removed.
+- Ruff modernization across the package: PEP 585/604 annotations, import hygiene, and a `B006` mutable-default fix in `detect_import_sources` (no behavior change).
 - `merge_agent_mcp` now delegates MCP registration to `agents_workspace.apps.set_connected`; the package's own JSONC/Zed merging copy is deleted and Zed tool permissions are no longer touched.
+
+### Fixed
+- Per-query corpus traversal (`agents-brain#6`): every `search_memory` re-walked and re-statted the whole store three times (~25s on 30k files). `agents_memory.sources` now serves one generation-keyed `CorpusSnapshot` from a single `os.scandir` walk shared by the index staleness check, merge-tree staleness check, scoped file lists, and the sig-validated line cache — warm queries answer in ~1.5–2.5s.
+- MCP server boot blocked `initialize` behind an unconditional full-corpus `rebuild_index` (>120s handshake timeout on large stores). Boot now runs `ensure_fresh_index`, answering `initialize` in ~5s.
 
 ### Added
 - Unified cross-plane omnisearch (`agents-memory#371`): `agents_memory.omnisearch` searches memory exact/FTS/hybrid retrieval, hierarchical tree domain/file/section nodes, local workspace JSONL traces, and workspace markdown docs, then fuses the plane lanes with reciprocal rank fusion (`k=60`) into uniform `plane`/`id`/`title`/`snippet`/`score`/`ref` hits. CLI `omnisearch QUERY [--planes memory,tree,traces,docs] [--limit N] [--project SLUG] [--json]` and read-only MCP `omnisearch` expose the same backend; missing optional trace/docs directories are skipped cleanly.

@@ -149,9 +149,8 @@ class MemoryTreeTests(unittest.TestCase):
             "section:concepts/cache-law.md#Missing",
             "not-a-node",
         ):
-            with self.subTest(node_id=node_id):
-                with self.assertRaises(KeyError):
-                    zoom(self.root, node_id)
+            with self.subTest(node_id=node_id), self.assertRaises(KeyError):
+                zoom(self.root, node_id)
         with self.assertRaises(ValueError):
             build_tree(self.root / "missing")
 

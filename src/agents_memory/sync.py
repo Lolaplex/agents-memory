@@ -6,7 +6,12 @@ import sys
 
 from .cli_help import emit_help_json
 from .ingest_config import migrate_ingest_legacy_ids
-from .store import consolidate_repo_leaks, merge_agent_mcp, sync_injection, user_profile_looks_blank
+from .store import (
+    consolidate_repo_leaks,
+    merge_agent_mcp,
+    sync_injection,
+    user_profile_looks_blank,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:

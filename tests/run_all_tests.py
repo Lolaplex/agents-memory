@@ -17,7 +17,7 @@ for p in (str(ROOT), _SRC, _TESTS):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-import tests  # noqa: E402,F401 - throwaway home, see tests/__init__.py
+import tests  # noqa: F401 - throwaway home, see tests/__init__.py
 
 if hasattr(sys.stdout, "reconfigure"):
     try:
@@ -85,8 +85,11 @@ def run_full_suite() -> bool:
     # Run Benchmark Evaluation
     print("\n[2] DISTILL & AUTO-TRIGGERING BENCHMARK REPORT")
     print("-" * 70)
-    from tests.test_distill_benchmark import BENCHMARK_DATASET, classify_bullet_heuristic
     from tests.test_auto_triggering import match_skill_intent
+    from tests.test_distill_benchmark import (
+        BENCHMARK_DATASET,
+        classify_bullet_heuristic,
+    )
 
     # Evaluate Distill Quality
     total_samples = len(BENCHMARK_DATASET)

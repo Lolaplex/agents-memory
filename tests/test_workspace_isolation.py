@@ -1,5 +1,4 @@
 """Per-call workspace resolution: two workspaces in one process stay isolated."""
-import json
 import os
 import sys
 import tempfile
@@ -11,8 +10,9 @@ _SRC = str(Path(__file__).resolve().parent.parent / "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
-from agents_memory import index, store
 from agents_workspace import Host
+
+from agents_memory import index, store
 
 
 def _ws_env(host: Path, ws_id: str) -> dict:

@@ -1,4 +1,3 @@
-import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -74,7 +73,7 @@ class CheckRunnerTests(unittest.TestCase):
         self.patches = [
             patch.object(store, "USER_MEMORY", self.user),
             patch.object(store, "PROJECTS_MD", self.projects_md),
-            patch.object(store, "parse_projects", lambda: []),
+            patch.object(store, "parse_projects", list),
         ]
         for p in self.patches:
             p.start()

@@ -5,6 +5,7 @@ import functools
 import json
 import re
 import sys
+
 try:
     # Zero-dep stdlib shim (wave-24): preferred when agents-workspace>=0.3 is present.
     from agents_workspace.mcpserve import MCPServer as FastMCP
@@ -14,24 +15,24 @@ except ImportError:  # pragma: no cover - legacy fallback
 from . import rules as rules_mod
 from .receipt import MemoryReceipt, render_mcp_receipt
 from .redact import annotate_success, redaction_notice
+from .store import add_memory as store_add
+from .store import auto_distill as store_auto_distill
+from .store import delete_memory as store_delete
 from .store import (
-    add_memory as store_add,
-    auto_distill as store_auto_distill,
-    delete_memory as store_delete,
     ensure_memory_layout,
-    get_project_memories as store_get_project,
     ignore_slug,
     inject_into_repo,
     inventory_report,
+    maybe_run_startup_noise_pass,
     parse_projects,
-    read_memory_file as store_read_file,
-    register_project as store_register,
-    search_memory as store_search,
     staging_status_summary,
     sync_injection,
-    write_memory_file as store_write_file,
-    maybe_run_startup_noise_pass,
 )
+from .store import get_project_memories as store_get_project
+from .store import read_memory_file as store_read_file
+from .store import register_project as store_register
+from .store import search_memory as store_search
+from .store import write_memory_file as store_write_file
 
 # No ensure_memory_layout() at import: the server must not create or rewrite
 # host files before main() knows it is actually serving. Layout is ensured
@@ -378,8 +379,10 @@ def sync_local_agents_md(project_folder_path: str = "", project_slug: str = "") 
             if p:
                 extra = inject_into_repo(p)
         elif project_folder_path:
-            from .store import Project, inject_into_repo as inj
             from pathlib import Path as P
+
+            from .store import Project
+            from .store import inject_into_repo as inj
 
             slug = project_slug or P(project_folder_path).name
             extra = inj(
@@ -410,7 +413,7 @@ def get_related(memory_id: str, limit: int = 5) -> str:
 
 
 @mcp.tool()
-def detect_import_sources(home_dir: str = "", extra_roots: list[str] = []) -> str:
+def detect_import_sources(home_dir: str = "", extra_roots: list[str] | None = None) -> str:
     """Read-only discovery of local AI memory/chat import sources.
 
     Probes standard Cursor, Claude Code, Antigravity, VS Code/Copilot, Codex,
@@ -449,7 +452,8 @@ def memory_zoom(
     ``output_format='markdown'`` for a compact human-readable tree.
     """
     try:
-        from .tree import default_memory_root, render_markdown, zoom as tree_zoom
+        from .tree import default_memory_root, render_markdown
+        from .tree import zoom as tree_zoom
 
         result = tree_zoom(
             default_memory_root(),
@@ -514,8 +518,13 @@ def main() -> int:
     except Exception:
         pass
     try:
-        from .index import rebuild_index
-        rebuild_index()
+        # Boot only verifies freshness: an unconditional rebuild_index()
+        # re-reads the whole corpus before mcp.run() can answer
+        # "initialize" — on large stores that outlives client handshake
+        # timeouts. search_hybrid already calls ensure_fresh_index()
+        # per query, so a stale index still self-heals on first use.
+        from .index import ensure_fresh_index
+        ensure_fresh_index()
     except Exception:
         pass
     rules_mod.refresh_instructions(mcp)

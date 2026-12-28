@@ -11,7 +11,7 @@ refs:
 
 ## Context & Bench Findings
 
-Findings from `agents-bench` L2 probe evaluations demonstrated critical retrieval characteristics:
+Findings from `lolaplex-bench` L2 probe evaluations demonstrated critical retrieval characteristics:
 1. **Phrase-only FTS collapse**: Pure exact-phrase matching collapsed to a 0.007 hit-rate on natural-keyword probes.
 2. **Keyword & Porter Stemming superiority**: Term-level FTS with unicode61 porter tokenization scored far above phrase-only matching.
 3. **TF-IDF ≈ dense without a model**: Ranked TF-IDF cosine hit ~0.627 MRR-competitive with local embedding stores on LoCoMo probes; on MSC organic dialogue 0.780 / 0.664 while phrase-FTS was blind.

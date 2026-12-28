@@ -10,7 +10,8 @@ import math
 import re
 import threading
 from collections import Counter, OrderedDict
-from typing import Any, Dict, List, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 _WORD_RE = re.compile(r"[a-z0-9äöüß]+", re.IGNORECASE)
 # Minimum cosine similarity for TF-IDF-only hits: filters out incidental single
@@ -18,7 +19,7 @@ _WORD_RE = re.compile(r"[a-z0-9äöüß]+", re.IGNORECASE)
 # compound matches (which score ~0.15-0.65).
 MIN_TFIDF_SCORE = 0.05
 _CACHE_LOCK = threading.Lock()
-_CACHE: "OrderedDict[Tuple[str, str], StdlibTfIdfIndex]" = OrderedDict()
+_CACHE: OrderedDict[tuple[str, str], StdlibTfIdfIndex] = OrderedDict()
 _MAX_CACHE_ENTRIES = 16
 
 
@@ -41,16 +42,16 @@ def extract_features(text: str) -> Counter[str]:
 class StdlibTfIdfIndex:
     """In-memory sublinear TF-IDF cosine index for one plane's document corpus."""
 
-    def __init__(self, docs: Sequence[Tuple[str, str]]) -> None:
-        self._doc_vecs: Dict[str, Dict[str, float]] = {}
-        self._doc_norms: Dict[str, float] = {}
-        self._idf: Dict[str, float] = {}
+    def __init__(self, docs: Sequence[tuple[str, str]]) -> None:
+        self._doc_vecs: dict[str, dict[str, float]] = {}
+        self._doc_norms: dict[str, float] = {}
+        self._idf: dict[str, float] = {}
         self._build(docs)
 
-    def _build(self, docs: Sequence[Tuple[str, str]]) -> None:
+    def _build(self, docs: Sequence[tuple[str, str]]) -> None:
         n_docs = max(1, len(docs))
         df: Counter[str] = Counter()
-        raw_tfs: Dict[str, Counter[str]] = {}
+        raw_tfs: dict[str, Counter[str]] = {}
         for doc_id, text in docs:
             tf = extract_features(text)
             raw_tfs[doc_id] = tf
@@ -71,7 +72,7 @@ class StdlibTfIdfIndex:
 
     def search(
         self, query: str, limit: int = 20, *, min_score: float = MIN_TFIDF_SCORE
-    ) -> List[Tuple[str, float]]:
+    ) -> list[tuple[str, float]]:
         q_tf = extract_features(query)
         q_vec = {
             feat: (1.0 + math.log(val)) * self._idf[feat]
@@ -81,7 +82,7 @@ class StdlibTfIdfIndex:
         if not q_vec:
             return []
         q_norm = math.sqrt(sum(v * v for v in q_vec.values())) or 1.0
-        scored: List[Tuple[float, str]] = []
+        scored: list[tuple[float, str]] = []
         for doc_id, d_vec in self._doc_vecs.items():
             dot = 0.0
             word_hit = False
@@ -105,7 +106,7 @@ class StdlibTfIdfIndex:
         return [(doc_id, score) for score, doc_id in scored[: max(1, limit)]]
 
 
-def corpus_fingerprint(rows: Sequence[Tuple[Any, ...]]) -> str:
+def corpus_fingerprint(rows: Sequence[tuple[Any, ...]]) -> str:
     """Fast invalidation stamp over (id, mtime, content_len) for one plane."""
     h = hashlib.sha256()
     for row in rows:
@@ -120,7 +121,7 @@ def corpus_fingerprint(rows: Sequence[Tuple[Any, ...]]) -> str:
 
 
 def get_cached_tfidf(
-    cache_namespace: str, rows: Sequence[Tuple[Any, ...]]
+    cache_namespace: str, rows: Sequence[tuple[Any, ...]]
 ) -> StdlibTfIdfIndex:
     """Return a cached plane-local StdlibTfIdfIndex, rebuilding on any corpus change."""
     fp = corpus_fingerprint(rows)

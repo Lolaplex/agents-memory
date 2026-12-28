@@ -2,7 +2,7 @@ import json
 import unittest
 from pathlib import Path
 
-from agents_memory import mcp_server, store
+from agents_memory import mcp_server
 
 
 class FlowManifestCoverageTests(unittest.TestCase):
@@ -24,7 +24,7 @@ class FlowManifestCoverageTests(unittest.TestCase):
         self.assertTrue(callable(getattr(mcp_server, "get_related", None)))
         self.assertTrue(callable(getattr(mcp_server, "distill_batch", None)))
         self.assertTrue(callable(getattr(mcp_server, "add_memory", None)))
-        self.assertFalse(hasattr(mcp_server, "search_hybrid") and callable(getattr(mcp_server, "search_hybrid")))
+        self.assertFalse(hasattr(mcp_server, "search_hybrid") and callable(mcp_server.search_hybrid))
 
     def test_scope_media_manifest_coverage(self):
         manifest_path = Path(__file__).resolve().parent.parent / "examples" / "flow" / "scope-media.v1.json"

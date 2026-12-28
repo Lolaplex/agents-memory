@@ -7,7 +7,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from agents_workspace.fileoverlay import effective_entries, effective_file
 
@@ -18,7 +18,7 @@ SKILLS_NOTE = (
     "Global skills directory: ~/.agents/skills/ (load full workflow via skill.load or reading SKILL.md)"
 )
 
-DEFAULT_CONFIG: Dict[str, Any] = {
+DEFAULT_CONFIG: dict[str, Any] = {
     "active_skills": [],
     "intensity": {},
 }
@@ -28,14 +28,14 @@ class ActiveSkillsConfigError(ValueError):
     """active_skills.json exists but is not a usable JSON object."""
 
 
-def _empty_config() -> Dict[str, Any]:
+def _empty_config() -> dict[str, Any]:
     return {
         "active_skills": list(DEFAULT_CONFIG["active_skills"]),
         "intensity": dict(DEFAULT_CONFIG["intensity"]),
     }
 
 
-def _normalize_active_skills(data: Dict[str, Any]) -> Dict[str, Any]:
+def _normalize_active_skills(data: dict[str, Any]) -> dict[str, Any]:
     if "active_skills" not in data or not isinstance(data["active_skills"], list):
         data["active_skills"] = list(DEFAULT_CONFIG["active_skills"])
     if "intensity" not in data or not isinstance(data["intensity"], dict):
@@ -43,7 +43,7 @@ def _normalize_active_skills(data: Dict[str, Any]) -> Dict[str, Any]:
     return data
 
 
-def _read_active_skills(path: Path) -> Dict[str, Any]:
+def _read_active_skills(path: Path) -> dict[str, Any]:
     try:
         raw = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
@@ -74,7 +74,7 @@ def skills_dir() -> Path:
     return store.AGENTS_SKILLS
 
 
-def load_active_skills_config() -> Dict[str, Any]:
+def load_active_skills_config() -> dict[str, Any]:
     path = active_skills_path()
     if not path.is_file():
         cfg = _empty_config()
@@ -90,7 +90,7 @@ def load_active_skills_config() -> Dict[str, Any]:
         return _empty_config()
 
 
-def _config_for_update() -> Dict[str, Any]:
+def _config_for_update() -> dict[str, Any]:
     """Load config for a write. Refuse when the on-disk file is corrupt."""
     path = active_skills_path()
     if not path.is_file():
@@ -101,7 +101,7 @@ def _config_for_update() -> Dict[str, Any]:
         raise _corrupt_update_error(path, exc) from exc
 
 
-def save_active_skills_config(cfg: Dict[str, Any]) -> None:
+def save_active_skills_config(cfg: dict[str, Any]) -> None:
     path = active_skills_path()
     if path.is_file():
         try:
@@ -113,11 +113,11 @@ def save_active_skills_config(cfg: Dict[str, Any]) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def list_installed_skills() -> List[str]:
+def list_installed_skills() -> list[str]:
     sdir = skills_dir()
     if not sdir.is_dir():
         return []
-    skills: List[str] = []
+    skills: list[str] = []
     for rel in effective_entries(sdir):
         parts = rel.split("/")
         if len(parts) == 2 and parts[1] == "SKILL.md" and parts[0] != "projection":
@@ -125,17 +125,17 @@ def list_installed_skills() -> List[str]:
     return skills
 
 
-def parse_skill_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
+def parse_skill_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     """Parse YAML frontmatter and markdown body from SKILL.md without third-party deps."""
-    frontmatter: Dict[str, Any] = {}
+    frontmatter: dict[str, Any] = {}
     body = text
     if text.startswith("---"):
         parts = text.split("---", 2)
         if len(parts) >= 3:
             fm_text = parts[1]
             body = parts[2]
-            cur_key: Optional[str] = None
-            cur_parent: Optional[str] = None
+            cur_key: str | None = None
+            cur_parent: str | None = None
             for line in fm_text.splitlines():
                 line_str = line.rstrip()
                 if not line_str.strip() or line_str.strip().startswith("#"):
@@ -179,7 +179,7 @@ def parse_skill_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
     return frontmatter, body
 
 
-def extract_skill_rules(name: str, skill_file: Path, intensity: str = "full") -> List[str]:
+def extract_skill_rules(name: str, skill_file: Path, intensity: str = "full") -> list[str]:
     """Extract durable hard rules from a skill definition (SKILL.md)."""
     try:
         text = skill_file.read_text(encoding="utf-8", errors="replace")
@@ -224,7 +224,7 @@ def extract_skill_rules(name: str, skill_file: Path, intensity: str = "full") ->
         bullets = []
         for line in section_text.splitlines():
             s = line.strip()
-            if s.startswith("- ") or s.startswith("* "):
+            if s.startswith(("- ", "* ")):
                 bullet = s[2:].strip()
                 if bullet:
                     bullets.append(bullet)
@@ -240,13 +240,13 @@ def extract_skill_rules(name: str, skill_file: Path, intensity: str = "full") ->
     return [f"{name}: active skill"]
 
 
-def get_active_skills_rules() -> List[str]:
+def get_active_skills_rules() -> list[str]:
     cfg = load_active_skills_config()
     active = cfg.get("active_skills") or []
     intensities = cfg.get("intensity") or {}
     sdir = skills_dir()
 
-    rules: List[str] = []
+    rules: list[str] = []
     for name in active:
         skill_file = effective_file(sdir, f"{name}/SKILL.md")
         if skill_file is None or not skill_file.is_file():
@@ -256,7 +256,7 @@ def get_active_skills_rules() -> List[str]:
     return rules
 
 
-def enable_skill(name: str, intensity: Optional[str] = None) -> Dict[str, Any]:
+def enable_skill(name: str, intensity: str | None = None) -> dict[str, Any]:
     name = (name or "").strip()
     if not name:
         raise ValueError("Skill name cannot be empty")
@@ -273,7 +273,7 @@ def enable_skill(name: str, intensity: Optional[str] = None) -> Dict[str, Any]:
     return cfg
 
 
-def disable_skill(name: str) -> Dict[str, Any]:
+def disable_skill(name: str) -> dict[str, Any]:
     name = (name or "").strip()
     if not name:
         raise ValueError("Skill name cannot be empty")
@@ -370,7 +370,7 @@ def skills_disable_cmd(name: str) -> int:
     return 0
 
 
-def skills_main(argv: Optional[List[str]] = None) -> int:
+def skills_main(argv: list[str] | None = None) -> int:
     parser = build_skills_parser()
     args = list(argv if argv is not None else sys.argv[1:])
     if not args:

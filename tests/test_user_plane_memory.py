@@ -218,7 +218,7 @@ class TestSoloTurnRouting(UserPlaneCase):
         self.assertEqual(ms.user_memory, user.memory)
 
     def test_search_unions_workspace_and_user(self):
-        user, ws = self.setup_solo()
+        _user, _ws = self.setup_solo()
         hits = search_memory("fact")
         files = [str(h["file"]) for h in hits]
         texts = [h["text"] for h in hits]
@@ -228,7 +228,7 @@ class TestSoloTurnRouting(UserPlaneCase):
         self.assertTrue(any(f.startswith("workspace/") for f in files))
 
     def test_search_scope_restrictions(self):
-        user, ws = self.setup_solo()
+        _user, _ws = self.setup_solo()
         ws_only = search_memory("fact", scope="workspace")
         self.assertTrue(all("user-plane-fact" not in h["text"] for h in ws_only))
         self.assertTrue(any("workspace-fact" in h["text"] for h in ws_only))
@@ -239,7 +239,7 @@ class TestSoloTurnRouting(UserPlaneCase):
             search_memory("fact", scope="bogus")
 
     def test_scope_all_unions_all_planes(self):
-        user, ws = self.setup_solo()
+        _user, _ws = self.setup_solo()
         hits = search_memory("fact", scope="all")
         texts = [h["text"] for h in hits]
         self.assertTrue(any("workspace-fact" in t for t in texts))
@@ -268,7 +268,7 @@ class TestSoloTurnRouting(UserPlaneCase):
         )
 
     def test_workspace_scope_never_pulls_user_fts_hits(self):
-        user, ws = self.setup_solo()
+        user, _ws = self.setup_solo()
         idx_dir = user.memory / ".index"
         idx_dir.mkdir(parents=True, exist_ok=True)
         (idx_dir / "fts.sqlite").write_bytes(b"")
@@ -310,7 +310,7 @@ class TestSoloTurnRouting(UserPlaneCase):
             add_memory("x", kind="note", name="n", scope="bogus", auto_sync=False)
 
     def test_profile_md_resolution(self):
-        user, ws = self.setup_solo()
+        user, _ws = self.setup_solo()
         ms = memory_store()
         self.assertEqual(ms.profile_md, user.memory / "profile.md")
         path = resolve_memory_path("user/profile.md")
@@ -319,7 +319,7 @@ class TestSoloTurnRouting(UserPlaneCase):
         self.assertEqual(path2, user.memory / "profile.md")
 
     def test_resolve_workspace_prefix(self):
-        user, ws = self.setup_solo()
+        _user, ws = self.setup_solo()
         path = resolve_memory_path("workspace/notes/wsnote.md")
         self.assertEqual(path, (ws.memory / "notes" / "wsnote.md").resolve())
         with self.assertRaises(ValueError):
@@ -442,8 +442,9 @@ class TestWorkspaceEnvContract(UserPlaneCase):
             self.assertEqual(rules.count("shared-rule-canary"), 1)
 
     def test_split_tombstoned_or_empty_rules_do_not_resurrect_legacy_mirror(self):
-        from agents_memory.rules import load_rules
         from agents_workspace.fileoverlay import PROJECTION_VERSION
+
+        from agents_memory.rules import load_rules
 
         user, ws = self.split_fixture()
         legacy = user.memory / "rules" / "HARD.md"
@@ -478,7 +479,7 @@ class TestWorkspaceEnvContract(UserPlaneCase):
             self.assertEqual(load_rules(), [])
 
     def test_mdc_consumers_read_generated_overlay_but_projection_is_not_writable(self):
-        user, ws = self.split_fixture()
+        _user, ws = self.split_fixture()
         body = "# Synced always-on rule\n\nremote-rule-canary\n"
         _write_live_overlay(ws.rules, "synced.mdc", body)
         turn_env = ws.env(base={}, role="turn")
@@ -493,7 +494,7 @@ class TestWorkspaceEnvContract(UserPlaneCase):
                 delete_memory_file("rules/synced.mdc")
             fake_home = self.root / "fake-home"
             with patch.object(Path, "home", return_value=fake_home):
-                written, warnings = store_mod.bind_host_rules(store_mod.canonical_agent_rule())
+                _written, _warnings = store_mod.bind_host_rules(store_mod.canonical_agent_rule())
             bound = fake_home / ".cursor" / "rules" / "synced.mdc"
             self.assertTrue(bound.exists())
             self.assertEqual(bound.read_text(encoding="utf-8"), body)
@@ -501,7 +502,7 @@ class TestWorkspaceEnvContract(UserPlaneCase):
     def test_shared_turn_env_memory_exports_still_block_user_plane(self):
         from agents_memory.rules import load_rules
 
-        user, ws = self.split_fixture(shared=True)
+        _user, ws = self.split_fixture(shared=True)
         turn_env = ws.env(base={}, role="turn")
         self.assertEqual(turn_env["AGENTS_MEMORY_DIR"], str(ws.memory))
         self.assertEqual(turn_env["AGENTS_MEMORY_PATH"], str(ws.memory))
@@ -528,7 +529,7 @@ class TestWorkspaceEnvContract(UserPlaneCase):
     def test_container_turn_env_memory_exports_do_not_inherit_owner_plane(self):
         from agents_memory.rules import load_rules
 
-        user, ws = self.split_fixture()
+        _user, ws = self.split_fixture()
         container_env = ws.env(base={}, role="container")
         self.assertEqual(container_env["AGENTS_MEMORY_DIR"], str(ws.memory))
         self.assertEqual(container_env["AGENTS_MEMORY_PATH"], str(ws.memory))
@@ -585,20 +586,20 @@ class TestSharedWorkspaceGate(UserPlaneCase):
         return user, ws
 
     def test_is_shared_and_no_user_plane(self):
-        user, ws = self.setup_shared()
+        _user, _ws = self.setup_shared()
         ms = memory_store()
         self.assertTrue(ms.is_shared_workspace)
         self.assertIsNone(ms.user_plane)
         self.assertFalse(ms.has_split_user_plane)
 
     def test_multi_member_is_shared(self):
-        user, ws = self.setup_shared(via_members=True)
+        _user, _ws = self.setup_shared(via_members=True)
         ms = memory_store()
         self.assertTrue(ms.is_shared_workspace)
         self.assertIsNone(ms.user_plane)
 
     def test_default_search_never_returns_user_hits(self):
-        user, ws = self.setup_shared()
+        _user, _ws = self.setup_shared()
         hits = search_memory("fact")
         texts = [h["text"] for h in hits]
         self.assertTrue(any("shared-ws-fact" in t for t in texts))
@@ -607,22 +608,22 @@ class TestSharedWorkspaceGate(UserPlaneCase):
         self.assertTrue(all(str(h.get("file", "")).startswith("workspace/") for h in hits))
 
     def test_search_user_scope_raises(self):
-        user, ws = self.setup_shared()
+        _user, _ws = self.setup_shared()
         with self.assertRaises(PermissionError):
             search_memory("fact", scope="user")
 
     def test_add_memory_user_scope_raises(self):
-        user, ws = self.setup_shared()
+        _user, _ws = self.setup_shared()
         with self.assertRaises(PermissionError):
             add_memory("x", kind="note", name="n", scope="user", auto_sync=False)
 
     def test_write_memory_file_user_scope_raises(self):
-        user, ws = self.setup_shared()
+        _user, _ws = self.setup_shared()
         with self.assertRaises(PermissionError):
             write_memory_file("user/notes/x.md", "content", scope="user")
 
     def test_resolve_rejects_user_plane_absolute(self):
-        user, ws = self.setup_shared()
+        user, _ws = self.setup_shared()
         target = user.memory / "USER.md"
         with self.assertRaises(ValueError):
             resolve_memory_path(str(target))
@@ -642,7 +643,7 @@ class TestSharedWorkspaceGate(UserPlaneCase):
     def test_planeless_shared_memory_stores_config_is_workspace_plane(self):
         from agents_memory.stores.registry import configured_stores
 
-        user, ws = self.setup_shared()
+        _user, ws = self.setup_shared()
         spec = {"stores": [{"name": "room", "kind": "markdown", "path": str(ws.memory)}]}
         (ws.memory / "stores.json").write_text(json.dumps(spec), encoding="utf-8")
         rows = configured_stores()
@@ -731,7 +732,7 @@ class TestSharedActorPlane(UserPlaneCase):
     def test_explicit_actor_layers_actor_and_workspace_rules_only(self):
         from agents_memory.rules import load_rules
 
-        alice, bob, ws, env = self.actor_env()
+        _alice, _bob, _ws, env = self.actor_env()
         with self.applied_env(env):
             rules = load_rules()
             self.assertIn("alice-rule-canary", rules)
@@ -740,7 +741,7 @@ class TestSharedActorPlane(UserPlaneCase):
             self.assertEqual(rules.count("shared-rule-canary"), 1)
 
     def test_cross_actor_user_plane_paths_and_hits_stay_closed(self):
-        alice, bob, ws, env = self.actor_env()
+        alice, bob, _ws, env = self.actor_env()
         with self.applied_env(env):
             self.assertEqual(
                 resolve_memory_path(str(alice.memory / "USER.md")),
@@ -754,7 +755,7 @@ class TestSharedActorPlane(UserPlaneCase):
 
 
     def test_project_registration_cannot_reexport_nonactive_user_plane(self):
-        alice, bob, ws, env = self.actor_env()
+        alice, bob, _ws, env = self.actor_env()
         evil_memory = bob.dir / ".agents" / "memory" / "notes"
         evil_docs = bob.dir / "docs" / "decisions"
         evil_memory.mkdir(parents=True, exist_ok=True)
@@ -843,7 +844,7 @@ class TestSharedActorPlane(UserPlaneCase):
     def test_ambient_shared_turn_is_planeless_and_denies_user_plane(self):
         from agents_memory.rules import load_rules
 
-        alice, bob, ws = self.actor_fixture()
+        alice, _bob, ws = self.actor_fixture()
         env = ws.env(base={}, role="turn")
         self.assertNotIn("AGENTS_USER", env)
         self.assertNotIn("AGENTS_USER_DIR", env)
@@ -863,7 +864,7 @@ class TestSharedActorPlane(UserPlaneCase):
             self.assertNotIn("bob-rule-canary", rules)
 
     def test_shared_container_env_is_planeless_even_with_user_argument(self):
-        alice, bob, ws = self.actor_fixture()
+        alice, _bob, ws = self.actor_fixture()
         env = ws.env(base={}, role="container", user=alice)
         self.assertNotIn("AGENTS_USER", env)
         self.assertNotIn("AGENTS_USER_DIR", env)
@@ -871,7 +872,7 @@ class TestSharedActorPlane(UserPlaneCase):
             self.assertIsNone(memory_store().user_plane)
 
     def test_actor_env_accepts_user_only_or_user_dir_only_after_integrity_checks(self):
-        alice, bob, ws, env = self.actor_env()
+        alice, _bob, _ws, env = self.actor_env()
         user_only = dict(env)
         user_only.pop("AGENTS_USER_DIR", None)
         dir_only = dict(env)
@@ -883,7 +884,7 @@ class TestSharedActorPlane(UserPlaneCase):
                 self.assertEqual(ms.user_plane.id, alice.id)
 
     def test_tampered_actor_env_fails_closed(self):
-        alice, bob, ws, env = self.actor_env()
+        _alice, bob, _ws, env = self.actor_env()
         cases = []
         mismatched = dict(env)
         mismatched["AGENTS_USER_DIR"] = str(bob.dir)
@@ -902,7 +903,7 @@ class TestSharedActorPlane(UserPlaneCase):
         cases.append(user_only_uninitialized)
 
         for case in cases:
-            with self.subTest(case=case["AGENTS_USER_DIR"] if "AGENTS_USER_DIR" in case else "user-only"):
+            with self.subTest(case=case.get("AGENTS_USER_DIR", "user-only")):
                 with self.applied_env(case):
                     self.assertIsNone(memory_store().user_plane)
 
@@ -926,7 +927,7 @@ class TestSharedActorPlane(UserPlaneCase):
         from agents_memory.ingest_catalog import claude_rows, copilot_rows
         from agents_memory.walksafe import _is_link_or_reparse
 
-        alice, bob, ws, env = self.actor_env()
+        alice, _bob, ws, env = self.actor_env()
         outside = self.root / "outside-secret"
         outside.mkdir()
         (outside / "secret.md").write_text("junction-memory-secret\n", encoding="utf-8")

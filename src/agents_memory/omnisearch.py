@@ -4,8 +4,9 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 PLANES = ("memory", "tree", "traces", "docs")
 _RRF_K = 60.0

@@ -22,8 +22,7 @@ DOC_GLOBS = (
 )
 
 _STOP = frozenset(
-    "the a an and or of to in on for with is are was were be been it its "
-    "that this from by at as not but".split()
+    ["the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with", "is", "are", "was", "were", "be", "been", "it", "its", "that", "this", "from", "by", "at", "as", "not", "but"]
 )
 
 
@@ -51,7 +50,7 @@ class RepoDocsStore:
         out: list[Path] = []
         for pat in DOC_GLOBS:
             out.extend(self.root.glob(pat))
-        return sorted(set(p for p in out if p.is_file()))
+        return sorted({p for p in out if p.is_file()})
 
     def search(
         self,

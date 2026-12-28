@@ -8,12 +8,12 @@ from __future__ import annotations
 import html
 import http.server
 import json
-import sys
 import re
 import socketserver
+import sys
 import urllib.parse
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from . import store as _store
 from .index import get_related, rebuild_index, search_hybrid
@@ -40,7 +40,7 @@ def _attr(name: str) -> Any:
 def _md_to_html(md_text: str) -> str:
     """Minimal, robust markdown to HTML converter using standard library."""
     lines = md_text.splitlines()
-    out: List[str] = []
+    out: list[str] = []
     in_code = False
     in_list = False
     in_table = False
@@ -64,7 +64,7 @@ def _md_to_html(md_text: str) -> str:
             continue
 
         # Close list if not a list item
-        if in_list and not (stripped.startswith("- ") or stripped.startswith("* ") or re.match(r"^\d+\.\s", stripped)):
+        if in_list and not (stripped.startswith(("- ", "* ")) or re.match(r"^\d+\.\s", stripped)):
             out.append("</ul>")
             in_list = False
 
@@ -87,7 +87,7 @@ def _md_to_html(md_text: str) -> str:
             out.append(f"<h4>{html.escape(stripped[5:])}</h4>")
         elif stripped.startswith("> "):
             out.append(f"<blockquote>{html.escape(stripped[2:])}</blockquote>")
-        elif stripped.startswith("- ") or stripped.startswith("* "):
+        elif stripped.startswith(("- ", "* ")):
             if not in_list:
                 out.append("<ul>")
                 in_list = True
@@ -465,7 +465,7 @@ class MemoryViewerHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if path == "/chronicle":
-            beats: List[str] = ["# Chronicle Beats\n"]
+            beats: list[str] = ["# Chronicle Beats\n"]
             if _attr("CHRONICLE_DIR").is_dir():
                 for f in sorted(_attr("CHRONICLE_DIR").glob("*.md"), reverse=True):
                     beats.append(f"\n## {f.stem}\n" + _read(f))
@@ -517,7 +517,7 @@ class MemoryViewerHandler(http.server.BaseHTTPRequestHandler):
             doc_id = path[len("/doc/"):]
             hits = search_hybrid(doc_id, limit=1)
             if hits:
-                related = get_related(hits[0]["id"])
+                get_related(hits[0]["id"])
                 md_text = f"# {hits[0]['title']}\n\n" + json.dumps(hits[0].get("frontmatter", {}), indent=2)
                 content_html = _md_to_html(md_text)
                 self._send_html(_generate_page_html(hits[0]["title"], content_html))
@@ -561,7 +561,7 @@ def serve_viewer(host: str = "127.0.0.1", port: int = 8765) -> None:
             print("\nShutting down viewer server.")
 
 
-def export_static_web(dest_dir: Optional[Path] = None) -> Dict[str, Any]:
+def export_static_web(dest_dir: Path | None = None) -> dict[str, Any]:
     """Export memory repository as static HTML website to ~/.agents/memory/export/."""
     target = dest_dir or _attr("EXPORT_DIR")
     target.mkdir(parents=True, exist_ok=True)
@@ -604,7 +604,7 @@ def export_static_web(dest_dir: Optional[Path] = None) -> Dict[str, Any]:
         )
 
     # 4. Chronicle page
-    beats: List[str] = ["# Chronicle Beats\n"]
+    beats: list[str] = ["# Chronicle Beats\n"]
     if _attr("CHRONICLE_DIR").is_dir():
         for f in sorted(_attr("CHRONICLE_DIR").glob("*.md"), reverse=True):
             beats.append(f"\n## {f.stem}\n" + _read(f))

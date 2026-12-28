@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 import json
-import sys
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, List, Tuple
+from typing import Any
 
+from . import store as _store
 from .ingest_common import chats_index_path, clip, record_phase, write_entity_card
-from .walksafe import _is_link_or_reparse, _walk_files
 from .ingest_config import (
     discover_openai_exports,
     get_source,
@@ -17,8 +17,8 @@ from .ingest_config import (
     load_ingest,
     resolve_source_roots,
 )
-from . import store as _store
-from .store import ensure_memory_layout, _write
+from .store import _write, ensure_memory_layout
+from .walksafe import _is_link_or_reparse, _walk_files
 
 
 def __getattr__(name: str):
@@ -31,7 +31,7 @@ def _attr(name: str) -> Any:
     """Module-level path value: a set/patched attr wins, else env resolution."""
     return getattr(sys.modules[__name__], name)
 
-Row = Tuple[str, str, str]
+Row = tuple[str, str, str]
 
 
 def _ts(value) -> str:
@@ -51,8 +51,8 @@ def _md_cell(text: str) -> str:
     return clip(text).replace("|", "\\|")
 
 
-def openai_rows(root: Path) -> List[Row]:
-    rows: List[Row] = []
+def openai_rows(root: Path) -> list[Row]:
+    rows: list[Row] = []
     if not root.is_dir():
         return rows
     for shard in sorted(root.glob("conversations-*.json")):
@@ -67,8 +67,8 @@ def openai_rows(root: Path) -> List[Row]:
     return rows
 
 
-def agent_transcript_rows(root: Path) -> List[Row]:
-    rows: List[Row] = []
+def agent_transcript_rows(root: Path) -> list[Row]:
+    rows: list[Row] = []
     if not root.is_dir():
         return rows
     workspace = root.name
@@ -124,7 +124,7 @@ def agent_transcript_rows(root: Path) -> List[Row]:
                     if not texts and isinstance(content, str):
                         texts.append(content)
                     blob = "\n".join(texts)
-                    m = re.search(r"<user_query>\s*(.*?)\s*</user_query>", blob, re.S)
+                    m = re.search(r"<user_query>\s*(.*?)\s*</user_query>", blob, re.DOTALL)
                     if m:
                         title = clip(m.group(1), 90)
                     elif blob.strip():
@@ -136,8 +136,8 @@ def agent_transcript_rows(root: Path) -> List[Row]:
     return rows
 
 
-def copilot_rows(root: Path) -> List[Row]:
-    rows: List[Row] = []
+def copilot_rows(root: Path) -> list[Row]:
+    rows: list[Row] = []
     if not root.is_dir():
         return rows
     if root.name == "chatSessions":
@@ -186,8 +186,8 @@ def copilot_rows(root: Path) -> List[Row]:
     return rows
 
 
-def claude_rows(root: Path) -> List[Row]:
-    rows: List[Row] = []
+def claude_rows(root: Path) -> list[Row]:
+    rows: list[Row] = []
     if not root.is_dir():
         return rows
     for path in sorted(_walk_files(root, ".jsonl")):
@@ -221,8 +221,8 @@ def claude_rows(root: Path) -> List[Row]:
     return rows
 
 
-def brain_rows(label: str, root: Path) -> List[Row]:
-    rows: List[Row] = []
+def brain_rows(label: str, root: Path) -> list[Row]:
+    rows: list[Row] = []
     if not root.is_dir():
         return rows
     for brain in sorted(root.iterdir()):
@@ -242,8 +242,8 @@ def brain_rows(label: str, root: Path) -> List[Row]:
     return rows
 
 
-def pi_rows(root: Path) -> List[Row]:
-    rows: List[Row] = []
+def pi_rows(root: Path) -> list[Row]:
+    rows: list[Row] = []
     for path in sorted(_walk_files(root, ".jsonl")):
         cwd = ""
         title = path.stem[:19]
@@ -273,10 +273,10 @@ def pi_rows(root: Path) -> List[Row]:
     return rows
 
 
-def collect_source_rows(src: dict) -> List[Row]:
+def collect_source_rows(src: dict) -> list[Row]:
     kind = src.get("kind") or ""
     label = str(src.get("label") or src.get("id") or kind)
-    rows: List[Row] = []
+    rows: list[Row] = []
     for path in resolve_source_roots(src):
         if kind == "agent-jsonl":
             rows.extend(agent_transcript_rows(path))
@@ -291,7 +291,7 @@ def collect_source_rows(src: dict) -> List[Row]:
     return rows
 
 
-def render_table(headers: List[str], rows: List[Tuple]) -> str:
+def render_table(headers: list[str], rows: list[tuple]) -> str:
     lines = [
         "| " + " | ".join(headers) + " |",
         "| " + " | ".join("---" for _ in headers) + " |",
@@ -318,11 +318,11 @@ def catalog_source(src: dict) -> int:
 def build_index(cfg: dict | None = None) -> Path:
     cfg = cfg or load_ingest()
     exports = discover_openai_exports(cfg)
-    openai: List[Row] = []
+    openai: list[Row] = []
     for export_dir in exports:
         openai.extend(openai_rows(export_dir))
 
-    source_tables: list[tuple[str, List[Row]]] = []
+    source_tables: list[tuple[str, list[Row]]] = []
     map_rows: list[tuple[str, str, str, str]] = []
 
     openai_src = get_source("openai-export", cfg)

@@ -158,11 +158,10 @@ class TurnGuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             host = make_multi_ws_host(Path(tmp))
             env = clean_env(AGENTS_HOST_DIR=host, AGENTS_WORKSPACE="ws_aaa")
-            with patch.dict(os.environ, env, clear=True):
-                with patch.object(
-                    store, "sync_injection", side_effect=AssertionError("must not sync")
-                ):
-                    result = mcp_server.sync_local_agents_md()
+            with patch.dict(os.environ, env, clear=True), patch.object(
+                store, "sync_injection", side_effect=AssertionError("must not sync")
+            ):
+                result = mcp_server.sync_local_agents_md()
             self.assertIn("Refused", result)
 
 

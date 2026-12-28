@@ -1,7 +1,7 @@
 ---
 type: belief
 id: frag-search-is-fanout-over-named-stores
-provenance: 2026-11-21 — the .agents mechanic retired across the fleet; agents-bench stores/ adapters measured the shape
+provenance: 2026-11-21 — the .agents mechanic retired across the fleet; lolaplex-bench stores/ adapters measured the shape
 ts: 2026-11-21
 ---
 

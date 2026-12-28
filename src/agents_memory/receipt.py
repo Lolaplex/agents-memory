@@ -11,7 +11,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 RECEIPT_SCHEMA = "agents_memory.write_receipt.v1"
 RECEIPT_FIELDS = ("schema", "id", "path", "sha256", "bytes", "written_at", "verified")
@@ -30,8 +30,8 @@ class MemoryWriteVerificationError(Exception):
         *,
         reason: str,
         memory_id: str,
-        expected_bytes: Optional[int] = None,
-        actual_bytes: Optional[int] = None,
+        expected_bytes: int | None = None,
+        actual_bytes: int | None = None,
     ) -> None:
         super().__init__(message)
         self.reason = reason
@@ -51,7 +51,7 @@ class MemoryReceipt(str):
     not a field of :meth:`as_dict` (the receipt JSON schema stays stable).
     """
 
-    __slots__ = ("sha256", "_byte_count", "written_at", "verified", "secrets_redacted")
+    __slots__ = ("_byte_count", "secrets_redacted", "sha256", "verified", "written_at")
 
     def __new__(
         cls,
@@ -61,7 +61,7 @@ class MemoryReceipt(str):
         byte_count: int,
         written_at: str,
         secrets_redacted: int = 0,
-    ) -> "MemoryReceipt":
+    ) -> MemoryReceipt:
         if not isinstance(location, str) or not location:
             raise MemoryWriteVerificationError(
                 "memory write verification failed: empty memory id",
@@ -118,8 +118,8 @@ def _fail(
     memory_id: str,
     reason: str,
     *,
-    expected_bytes: Optional[int] = None,
-    actual_bytes: Optional[int] = None,
+    expected_bytes: int | None = None,
+    actual_bytes: int | None = None,
 ) -> MemoryWriteVerificationError:
     detail = reason
     if expected_bytes is not None or actual_bytes is not None:

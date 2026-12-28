@@ -15,15 +15,12 @@ import sqlite3
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from . import store
-from .walksafe import _walk_files
 from .store import (
     SEARCH_ALL,
-    Project,
     _read,
-    parse_projects,
     resolve_search_project,
 )
 
@@ -81,7 +78,7 @@ def has_split_workspace_index() -> bool:
         return ms.workspace_memory != Path(_attr("USER_MEMORY"))
 
 
-def ensure_index_dir(db_path: Optional[Path] = None) -> Path:
+def ensure_index_dir(db_path: Path | None = None) -> Path:
     """Ensure one index dir exists and is gitignored.
 
     The dir follows the database being opened: the user-plane index for user
@@ -96,7 +93,7 @@ def ensure_index_dir(db_path: Optional[Path] = None) -> Path:
     return target
 
 
-def get_db(db_path: Optional[Path] = None) -> sqlite3.Connection:
+def get_db(db_path: Path | None = None) -> sqlite3.Connection:
     target_path = db_path or default_fts_path()
     ensure_index_dir(target_path)
     target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -141,12 +138,12 @@ def _init_schema(conn: sqlite3.Connection) -> None:
         )
 
 
-def parse_frontmatter_and_content(text: str) -> Tuple[Dict[str, Any], str, str, List[str]]:
+def parse_frontmatter_and_content(text: str) -> tuple[dict[str, Any], str, str, list[str]]:
     """Parse YAML frontmatter, title, headings, and clean body text."""
-    frontmatter: Dict[str, Any] = {}
+    frontmatter: dict[str, Any] = {}
     content = text
     title = ""
-    headings: List[str] = []
+    headings: list[str] = []
 
     if text.startswith("---"):
         parts = text.split("---", 2)
@@ -154,7 +151,7 @@ def parse_frontmatter_and_content(text: str) -> Tuple[Dict[str, Any], str, str, 
             fm_text = parts[1]
             content = parts[2]
             # Simple line-based YAML parser for zero-dep guarantee
-            cur_key: Optional[str] = None
+            cur_key: str | None = None
             for line in fm_text.splitlines():
                 line_str = line.strip()
                 if not line_str or line_str.startswith("#"):
@@ -190,7 +187,7 @@ def parse_frontmatter_and_content(text: str) -> Tuple[Dict[str, Any], str, str, 
         line_str = line.strip()
         if not title and line_str.startswith("# "):
             title = line_str[2:].strip()
-        elif line_str.startswith("## ") or line_str.startswith("### "):
+        elif line_str.startswith(("## ", "### ")):
             headings.append(line_str.lstrip("#").strip())
 
     if not title:
@@ -199,87 +196,28 @@ def parse_frontmatter_and_content(text: str) -> Tuple[Dict[str, Any], str, str, 
     return frontmatter, title, content.strip(), headings
 
 
-def _add_index_source(
-    out: List[Tuple[str, Path, str]],
-    seen: set[str],
-    root: Path,
-    prefix: str,
-    project: str = "",
-) -> None:
-    """Append markdown index sources under one plane root."""
-    if not root.is_dir():
-        return
-    for path in sorted(_walk_files(root, ".md")):
-        if not path.is_file():
-            continue
-        try:
-            rel = path.relative_to(root)
-        except ValueError:
-            continue
-        parts = rel.parts
-        if ".index" in parts or "export" in parts or "mirror" in parts:
-            continue
-        rel_posix = rel.as_posix()
-        doc_id = f"{prefix}/{rel_posix}"
-        if doc_id in seen:
-            continue
-        seen.add(doc_id)
-        out.append((doc_id, path, project))
-
-
 def _planeless_shared_workspace() -> bool:
     return store._planeless_shared_workspace(store.memory_store())
 
 
-def _user_project_sources() -> List[Tuple[str, Path, str]]:
-    """User-plane plus registered project memory sources."""
-    sources: List[Tuple[str, Path, str]] = []
-    seen: set[str] = set()
-    if not _planeless_shared_workspace():
-        _add_index_source(sources, seen, Path(_attr("USER_MEMORY")), "user")
-    for proj in parse_projects():
-        if store.path_in_nonactive_user_plane(proj.memory_dir):
-            continue
-        _add_index_source(
-            sources, seen, proj.memory_dir, f"project/{proj.slug}", proj.slug
-        )
-    return sources
-
-
-def _workspace_sources() -> List[Tuple[str, Path, str]]:
-    """Workspace-plane memory sources on split or planeless shared hosts."""
-    if not has_split_workspace_index() and not _planeless_shared_workspace():
-        return []
-    sources: List[Tuple[str, Path, str]] = []
-    seen: set[str] = set()
-    _add_index_source(
-        sources, seen, store.memory_store().workspace_memory, "workspace"
-    )
-    return sources
-
-
-def iter_index_sources(plane: str = "all") -> List[Tuple[str, Path, str]]:
+def iter_index_sources(plane: str = "all"):
     """Markdown sources for an FTS index as ``(doc_id, path, project)``.
 
     Plane is encoded in the document id: ``user/``, ``workspace/``, or
     ``project/<slug>/``. ``plane='user'`` is the private user/project index,
     ``plane='workspace'`` the workspace-plane index, and ``'all'`` is the
     legacy explicit-database view used by tests and direct callers.
+
+    Served from the shared corpus snapshot (``sources.corpus_snapshot``) —
+    one filesystem walk per generation feeds this, the exact-scan file list,
+    and the merge-tree staleness check (agents-brain#6).
     """
-    if plane == "user":
-        return _user_project_sources()
-    if plane == "workspace":
-        return _workspace_sources()
-    sources = _user_project_sources()
-    seen = {doc_id for doc_id, _path, _project in sources}
-    workspace_sources = _workspace_sources()
-    for row in workspace_sources:
-        if row[0] not in seen:
-            sources.append(row)
-    return sources
+    from . import sources
+
+    return sources.iter_index_sources(plane)
 
 
-def _default_index_planes() -> List[Tuple[Path, str]]:
+def _default_index_planes() -> list[tuple[Path, str]]:
     """Plane-local production indexes: primary first, workspace second."""
     primary_plane = "workspace" if _planeless_shared_workspace() else "user"
     planes = [(default_fts_path(), primary_plane)]
@@ -291,12 +229,17 @@ def _default_index_planes() -> List[Tuple[Path, str]]:
 
 
 def _is_index_stale_for_sources(
-    target_path: Path, sources: List[Tuple[str, Path, str]]
+    target_path: Path, sources: list[tuple[str, Path, str]]
 ) -> bool:
     if not target_path.is_file():
         return True
-    expected: Dict[str, float] = {}
-    for doc_id, path, _project in sources:
+    expected: dict[str, float] = {}
+    for src in sources:
+        doc_id, path = src[0], src[1]
+        mtime_ns = getattr(src, "mtime_ns", 0)
+        if mtime_ns:
+            expected[doc_id] = mtime_ns / 1e9
+            continue
         try:
             expected[doc_id] = path.stat().st_mtime
         except OSError:
@@ -315,7 +258,7 @@ def _is_index_stale_for_sources(
     return any(abs(stored[doc_id] - expected[doc_id]) > 1e-6 for doc_id in expected)
 
 
-def is_index_stale(db_path: Optional[Path] = None) -> bool:
+def is_index_stale(db_path: Path | None = None) -> bool:
     """True when the relevant FTS db does not mirror its plane's source set."""
     if db_path is not None:
         return _is_index_stale_for_sources(Path(db_path), iter_index_sources())
@@ -325,7 +268,7 @@ def is_index_stale(db_path: Optional[Path] = None) -> bool:
     )
 
 
-def ensure_fresh_index(db_path: Optional[Path] = None) -> bool:
+def ensure_fresh_index(db_path: Path | None = None) -> bool:
     """Build missing/stale plane-local FTS indexes. True when anything rebuilt."""
     if db_path is not None:
         target_path = Path(db_path)
@@ -359,8 +302,8 @@ def ensure_fresh_index(db_path: Optional[Path] = None) -> bool:
 
 
 def _rebuild_index_file(
-    target_path: Path, sources: List[Tuple[str, Path, str]]
-) -> Dict[str, Any]:
+    target_path: Path, sources: list[tuple[str, Path, str]]
+) -> dict[str, Any]:
     """Rebuild one plane-local SQLite FTS database from markdown truth."""
     t0 = time.perf_counter()
     target_path = Path(target_path)
@@ -373,44 +316,47 @@ def _rebuild_index_file(
             Path(str(target_path) + suffix).unlink(missing_ok=True)
         conn = get_db(target_path)
 
-    records: List[Tuple[str, str, str, str, str, str, str, float]] = []
-    for doc_id, path, project in sources:
-        try:
-            mtime = path.stat().st_mtime
-            text = _read(path)
-        except OSError:
-            continue
-        fm, title, body, headings = parse_frontmatter_and_content(text)
-        records.append((
-            doc_id,
-            str(path.resolve()),
-            project,
-            title,
-            " | ".join(headings),
-            json.dumps(fm),
-            body,
-            mtime,
-        ))
+    try:
+        records: list[tuple[str, str, str, str, str, str, str, float]] = []
+        for src in sources:
+            doc_id, path, project = src[0], src[1], src[2]
+            mtime_ns = getattr(src, "mtime_ns", 0)
+            try:
+                mtime = (mtime_ns / 1e9) if mtime_ns else path.stat().st_mtime
+                text = _read(path)
+            except OSError:
+                continue
+            fm, title, body, headings = parse_frontmatter_and_content(text)
+            records.append((
+                doc_id,
+                str(path.resolve()),
+                project,
+                title,
+                " | ".join(headings),
+                json.dumps(fm),
+                body,
+                mtime,
+            ))
 
-    with conn:
-        conn.execute("DELETE FROM documents;")
-        conn.execute("DELETE FROM documents_fts;")
-        conn.executemany(
-            """
-            INSERT INTO documents (id, file_path, project, title, headings, frontmatter_json, content, mtime)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?);
-            """,
-            records,
-        )
-        conn.executemany(
-            """
-            INSERT INTO documents_fts (id, title, headings, content)
-            VALUES (?, ?, ?, ?);
-            """,
-            [(r[0], r[3], r[4], r[6]) for r in records],
-        )
-
-    conn.close()
+        with conn:
+            conn.execute("DELETE FROM documents;")
+            conn.execute("DELETE FROM documents_fts;")
+            conn.executemany(
+                """
+                INSERT INTO documents (id, file_path, project, title, headings, frontmatter_json, content, mtime)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                records,
+            )
+            conn.executemany(
+                """
+                INSERT INTO documents_fts (id, title, headings, content)
+                VALUES (?, ?, ?, ?);
+                """,
+                [(r[0], r[3], r[4], r[6]) for r in records],
+            )
+    finally:
+        conn.close()
     duration_ms = (time.perf_counter() - t0) * 1000.0
     return {
         "indexed": len(records),
@@ -419,7 +365,7 @@ def _rebuild_index_file(
     }
 
 
-def rebuild_index(db_path: Optional[Path] = None) -> Dict[str, Any]:
+def rebuild_index(db_path: Path | None = None) -> dict[str, Any]:
     """Rebuild plane-local FTS indexes from user, workspace, and project memory.
 
     An explicit ``db_path`` keeps the legacy single-database behavior and
@@ -431,7 +377,7 @@ def rebuild_index(db_path: Optional[Path] = None) -> Dict[str, Any]:
     if db_path is not None:
         return _rebuild_index_file(Path(db_path), iter_index_sources())
 
-    results: List[Dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
     primary = default_fts_path()
     for target_path, plane in _default_index_planes():
         results.append(_rebuild_index_file(target_path, iter_index_sources(plane)))
@@ -444,7 +390,7 @@ def rebuild_index(db_path: Optional[Path] = None) -> Dict[str, Any]:
     }
 
 
-def _doc_id_parts(doc_id: str) -> Tuple[str, str]:
+def _doc_id_parts(doc_id: str) -> tuple[str, str]:
     """(project, kind) for a doc id — 'user/x' -> ('', 'user'), 'project/s/x' -> ('s', 'project')."""
     head, _, rest = doc_id.partition("/")
     if head == "project":
@@ -460,7 +406,7 @@ def _db_path_for_doc_id(doc_id: str) -> Path:
     return default_fts_path()
 
 
-def upsert_document(path: Path, db_path: Optional[Path] = None) -> bool:
+def upsert_document(path: Path, db_path: Path | None = None) -> bool:
     """Refresh one file's index rows after a write. False when not indexable.
 
     Only ``user/``, ``workspace/``, and ``project/`` doc ids are indexed —
@@ -523,9 +469,9 @@ def upsert_document(path: Path, db_path: Optional[Path] = None) -> bool:
         conn.close()
 
 
-def remove_document(doc_id: str, db_path: Optional[Path] = None) -> bool:
+def remove_document(doc_id: str, db_path: Path | None = None) -> bool:
     """Delete one file's index rows after the file is gone. Idempotent."""
-    proj, kind = _doc_id_parts(doc_id)
+    _proj, kind = _doc_id_parts(doc_id)
     if kind not in ("user", "workspace", "project"):
         return False
     target_path = Path(db_path) if db_path is not None else _db_path_for_doc_id(doc_id)
@@ -541,10 +487,10 @@ def remove_document(doc_id: str, db_path: Optional[Path] = None) -> bool:
         conn.close()
 
 
-def _scope_filter_sql(scope: str, token: str) -> Tuple[str, List[Any]]:
+def _scope_filter_sql(scope: str, token: str) -> tuple[str, list[Any]]:
     """SQL plane/project filter matching ``store._scoped_search_files``."""
-    plane_clauses: List[str] = []
-    params: List[Any] = []
+    plane_clauses: list[str] = []
+    params: list[Any] = []
     if scope == "all":
         return "", params
 
@@ -586,12 +532,12 @@ def _plane_for_target_path(target_path: Path) -> str:
 
 def search_hybrid(
     query: str,
-    semantic: Optional[bool] = None,
+    semantic: bool | None = None,
     project: str = "",
     limit: int = 20,
-    db_path: Optional[Path] = None,
+    db_path: Path | None = None,
     scope: str = "",
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Ranked FTS search across indexed markdown files.
 
     Results carry the FTS snippet, rank, and stored mtime. ``scope`` uses the
@@ -655,7 +601,7 @@ def search_hybrid(
         JOIN documents d ON documents_fts.id = d.id
         WHERE documents_fts MATCH ?
     """
-    params: List[Any] = [fts_query]
+    params: list[Any] = [fts_query]
     scope_sql, scope_params = _scope_filter_sql(scope, token)
     sql += scope_sql
     params.extend(scope_params)
@@ -671,7 +617,7 @@ def search_hybrid(
 
     from .tfidf import build_tfidf_snippet, get_cached_tfidf
 
-    def _query_plane(conn: sqlite3.Connection) -> Tuple[List[tuple], List[tuple]]:
+    def _query_plane(conn: sqlite3.Connection) -> tuple[list[tuple], list[tuple]]:
         cur = conn.cursor()
         cur.execute(sql, params)
         fts_rows = cur.fetchall()
@@ -679,14 +625,14 @@ def search_hybrid(
         doc_rows = cur.fetchall()
         return fts_rows, doc_rows
 
-    fts_by_id: Dict[str, tuple] = {}
-    doc_meta_by_id: Dict[str, tuple] = {}
-    tfidf_by_id: Dict[str, float] = {}
-    dense_by_id: Dict[str, float] = {}
+    fts_by_id: dict[str, tuple] = {}
+    doc_meta_by_id: dict[str, tuple] = {}
+    tfidf_by_id: dict[str, float] = {}
+    dense_by_id: dict[str, float] = {}
 
     for target_path in target_paths:
-        fts_rows: List[tuple] = []
-        doc_rows: List[tuple] = []
+        fts_rows: list[tuple] = []
+        doc_rows: list[tuple] = []
         for attempt in range(2):
             conn = get_db(target_path)
             try:
@@ -759,8 +705,8 @@ def search_hybrid(
     # canonical entity key,
     # keeping source documents over projection copies when both surface.
     rrf_k = 60.0
-    rrf_scores: Dict[str, float] = {}
-    chosen_id: Dict[str, str] = {}
+    rrf_scores: dict[str, float] = {}
+    chosen_id: dict[str, str] = {}
 
     def _register(doc_id: str, rank_1based: int) -> None:
         canon = store.canonical_entity_key(doc_id)
@@ -790,7 +736,7 @@ def search_hybrid(
         key=lambda c: (-rrf_scores[c], -_mtime_for(chosen_id[c]), chosen_id[c]),
     )[: max(1, limit)]
 
-    hits: List[Dict[str, Any]] = []
+    hits: list[dict[str, Any]] = []
     for canon in fused_canons:
         doc_id = chosen_id[canon]
         score = rrf_scores[canon]
@@ -819,8 +765,8 @@ def search_hybrid(
 def get_related(
     memory_id: str,
     limit: int = 5,
-    db_path: Optional[Path] = None,
-) -> Dict[str, Any]:
+    db_path: Path | None = None,
+) -> dict[str, Any]:
     """Retrieve explicit relations (refs/supersedes/same_as/backlinks) and content-related documents."""
     clean_id = memory_id.strip()
     if clean_id.startswith("memory:"):
@@ -845,7 +791,7 @@ def get_related(
         conn.close()
         return {"id": memory_id, "explicit_relations": {}, "related_documents": []}
 
-    doc_id, title, proj, fm_json, headings_str, content = row
+    doc_id, title, _proj, fm_json, headings_str, content = row
     fm = json.loads(fm_json) if fm_json else {}
 
     # 1. Backlink discovery across documents table
@@ -881,7 +827,7 @@ def get_related(
         content_words = re.findall(r"\w+", content[:600])
         clean_terms = [t for t in content_words if len(t) > 3 and t.lower() not in generic_terms]
 
-    related: List[Dict[str, Any]] = []
+    related: list[dict[str, Any]] = []
     if clean_terms:
         fts_query = " OR ".join(f'"{t}"' for t in clean_terms[:6])
         cur.execute(
@@ -909,13 +855,13 @@ def get_related(
 def suggest_links(
     from_id: str,
     limit: int = 5,
-    db_path: Optional[Path] = None,
-) -> List[Dict[str, Any]]:
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
     """Propose candidate typed relation links for human review.
     Human accepts via add_memory with explicit refs or editing YAML frontmatter.
     """
     rel = get_related(from_id, limit=limit, db_path=db_path)
-    suggestions: List[Dict[str, Any]] = []
+    suggestions: list[dict[str, Any]] = []
     existing_refs = set(rel.get("explicit_relations", {}).get("refs", []))
     backlink_ids = {b.get("id") for b in rel.get("explicit_relations", {}).get("backlinks", []) if isinstance(b, dict)}
 

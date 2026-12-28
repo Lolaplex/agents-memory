@@ -19,7 +19,7 @@ else:
     import fcntl
 
 _LOCK_TIMEOUT_SEC = 10.0
-_STATES: dict[str, "_LockState"] = {}
+_STATES: dict[str, _LockState] = {}
 _STATES_GUARD = threading.Lock()
 
 
@@ -67,7 +67,7 @@ class CrossProcessFileLock:
         self.timeout = float(timeout)
         self._state: _LockState | None = None
 
-    def __enter__(self) -> "CrossProcessFileLock":
+    def __enter__(self) -> CrossProcessFileLock:
         state = _state_for(self.path)
         state.rlock.acquire()
         try:

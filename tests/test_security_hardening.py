@@ -1,7 +1,6 @@
 """Path confinement, FTS index freshness, and turn-scoped auto_sync."""
 from __future__ import annotations
 
-import json
 import os
 import sys
 import tempfile

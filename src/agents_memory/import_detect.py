@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import os
 import platform
+from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Callable, Iterable
 
 from .walksafe import _is_link_or_reparse
 

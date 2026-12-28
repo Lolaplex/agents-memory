@@ -5,7 +5,6 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import List, Optional
 
 from . import rules as R
 from .redact import redact_secrets, redaction_notice
@@ -52,7 +51,7 @@ def build_rules_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def context_main(argv: Optional[List[str]] = None) -> int:
+def context_main(argv: list[str] | None = None) -> int:
     parser = build_context_parser()
     try:
         ns = parser.parse_args(argv)
@@ -93,7 +92,7 @@ def _show(project: str) -> int:
     return 0
 
 
-def _pending_proposals() -> List[str]:
+def _pending_proposals() -> list[str]:
     path = R.proposals_path()
     if not path.is_file():
         return []
@@ -104,7 +103,7 @@ def _pending_proposals() -> List[str]:
     ]
 
 
-def rules_main(argv: Optional[List[str]] = None) -> int:
+def rules_main(argv: list[str] | None = None) -> int:
     parser = build_rules_parser()
     try:
         ns = parser.parse_args(argv)

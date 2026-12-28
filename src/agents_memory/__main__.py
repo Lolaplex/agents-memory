@@ -295,7 +295,8 @@ def main(argv: list[str] | None = None) -> int:
             ns = parser.parse_args(rest)
         except SystemExit:
             return 2
-        from .tree import default_memory_root, render_markdown, zoom as memory_tree_zoom
+        from .tree import default_memory_root, render_markdown
+        from .tree import zoom as memory_tree_zoom
 
         try:
             result = memory_tree_zoom(

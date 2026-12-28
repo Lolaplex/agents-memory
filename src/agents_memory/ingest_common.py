@@ -2,14 +2,20 @@
 from __future__ import annotations
 
 import json
-import sys
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, List
+from typing import Any
 
 from . import store as _store
-from .store import _append_bullet, _memory_write_lock, _read, _write, _refuse_rejected_value
+from .store import (
+    _append_bullet,
+    _memory_write_lock,
+    _read,
+    _refuse_rejected_value,
+    _write,
+)
 
 
 def __getattr__(name: str):
@@ -40,7 +46,7 @@ CHATTER_RE = re.compile(
     r"write (?:a|me|the)|fix |create (?:a|an)|implement |help me|please |instead of |"
     r"check line|look at|did you|have you|wait and)\b"
     r")",
-    re.I,
+    re.IGNORECASE,
 )
 
 BUILD_TEST_RE = re.compile(
@@ -54,7 +60,7 @@ BUILD_TEST_RE = re.compile(
     r"|\bexit code \d+\b"
     r"|\b(?:syntaxerror|typeerror|referenceerror|traceback|stack trace)\b"
     r")",
-    re.I,
+    re.IGNORECASE,
 )
 
 CODE_OR_SQL_RE = re.compile(
@@ -65,11 +71,11 @@ CODE_OR_SQL_RE = re.compile(
     r"|^\s*(?:export\s+(?:const|let|var|default|function|class)|import\s+.*?\s+from)\b"
     r"|^\s*(?:pub\s+fn|pub\s+struct|fn\s+\w+\(|def\s+\w+\(|class\s+\w+[\(:])"
     r")",
-    re.I,
+    re.IGNORECASE,
 )
 
 HEADER_STUB_RE = re.compile(r"^\s*(?:#+\s+.*|\*{2}[^*]+\*{2}:?\s*)$")
-URL_ONLY_RE = re.compile(r"^\s*https?://\S+\s*$", re.I)
+URL_ONLY_RE = re.compile(r"^\s*https?://\S+\s*$", re.IGNORECASE)
 
 CHANGELOG_NOISE_RE = re.compile(
     r"(?:"
@@ -78,14 +84,14 @@ CHANGELOG_NOISE_RE = re.compile(
     r"|^(?:neue funktion|neuer endpoint|funktion |komponente |crate |suchleiste |toolbar)\b"
     r"|\b(?:erfolgreich ausgef[üu]hrt|fehlerfrei abgeschlossen)\b"
     r")",
-    re.I,
+    re.IGNORECASE,
 )
 
 BUG_REPORT_RE = re.compile(
     r"(?:"
     r"^(?:das (?:problem|asynchronit[äa]tsproblem) (?:besteht|ist)|es gibt ein problem|funktioniert (?:nicht|immer noch nicht)|klappt (?:nicht|0%))\b"
     r")",
-    re.I,
+    re.IGNORECASE,
 )
 
 DURABLE_RULE_KEYWORDS = (
@@ -113,7 +119,7 @@ HOW_TO = CHATTER_RE
 
 ARTIFACT_DOC_RE = re.compile(
     r"@\s*(?:walkthrough|implementation_plan|task|plan|scratch)\.(?:md|json)\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 
@@ -155,7 +161,7 @@ PII = re.compile(
     r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}"
     r"|(\+?\d[\d\s().-]{8,}\d)"
     r")",
-    re.I,
+    re.IGNORECASE,
 )
 SECRET_FILENAMES = frozenset({
     ".env",
@@ -182,13 +188,11 @@ def is_secret_or_env_path(path: Path | str) -> bool:
         return True
     if p.suffix.lower() in SECRET_EXTENSIONS:
         return True
-    if any(part.lower() in (".ssh", ".gnupg", "secrets") for part in p.parts):
-        return True
-    return False
+    return bool(any(part.lower() in (".ssh", ".gnupg", "secrets") for part in p.parts))
 
 CODEISH = re.compile(
     r"^\s*(def |class |import |from |function |const |let |var |#include )",
-    re.M,
+    re.MULTILINE,
 )
 
 
@@ -213,7 +217,7 @@ def scrub(text: str) -> str:
     from .redact import redact_secrets
 
     text = redact_secrets(text).text
-    text = re.sub(r"```.*?```", " ", text, flags=re.S)
+    text = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
     text = PII.sub("[redacted]", text)
     text = re.sub(r"\s+", " ", text).strip()
     return text
@@ -229,9 +233,7 @@ def keep_user_line(title: str, text: str) -> bool:
     if CODEISH.search(text) and len(text) > 120:
         return False
     is_noise, _ = is_ephemeral_noise(text)
-    if is_noise:
-        return False
-    return True
+    return not is_noise
 
 
 def clip(text: str, n: int = 120) -> str:
@@ -280,7 +282,7 @@ def record_phase(source_id: str, phase: str, **fields: Any) -> None:
 
 
 def write_staging(
-    source_id: str, label: str, lines: List[str], *, force: bool = False
+    source_id: str, label: str, lines: list[str], *, force: bool = False
 ) -> Path:
     from .redact import redact_secrets
 
@@ -305,7 +307,7 @@ def write_staging(
 
 
 def append_staging_bullets(
-    source_id: str, label: str, lines: List[str], *, force: bool = False
+    source_id: str, label: str, lines: list[str], *, force: bool = False
 ) -> Path:
     path = staging_path(source_id)
     if not path.exists():
@@ -321,7 +323,7 @@ def append_staging_bullets(
     return path
 
 
-def write_entity_card(source: dict[str, Any], paths: List[Path], catalog_count: int) -> Path:
+def write_entity_card(source: dict[str, Any], paths: list[Path], catalog_count: int) -> Path:
     sid = str(source["id"])
     label = str(source.get("label") or sid)
     kind = str(source.get("kind") or "")

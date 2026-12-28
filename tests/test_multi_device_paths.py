@@ -19,7 +19,7 @@ class MultiDevicePathTests(unittest.TestCase):
 
             with (
                 patch("agents_memory.store.scan_roots", lambda: [str(roots_dir)]),
-                patch("agents_memory.store.load_host_paths", lambda: {}),
+                patch("agents_memory.store.load_host_paths", dict),
             ):
                 p = Project(slug="veadio", path=r"Z:\foreign_device\Coding\veadio", role="app", stack="TS")
                 self.assertEqual(p.path_obj, repo_dir)

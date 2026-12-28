@@ -9,8 +9,8 @@ _SRC = str(Path(__file__).resolve().parent.parent / "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
-from agents_memory.ingest_config import normalize_ingest, list_sources
 from agents_memory.ingest_common import keep_user_line, scrub, write_staging
+from agents_memory.ingest_config import list_sources, normalize_ingest
 
 
 class NormalizeTests(unittest.TestCase):

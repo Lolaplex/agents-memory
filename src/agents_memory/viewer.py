@@ -8,12 +8,12 @@ from __future__ import annotations
 import html
 import http.server
 import json
-import sys
 import re
 import socketserver
+import sys
 import urllib.parse
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from . import store as _store
 from .index import get_related, rebuild_index, search_hybrid
@@ -40,7 +40,7 @@ def _attr(name: str) -> Any:
 def _md_to_html(md_text: str) -> str:
     """Minimal, robust markdown to HTML converter using standard library."""
     lines = md_text.splitlines()
-    out: List[str] = []
+    out: list[str] = []
     in_code = False
     in_list = False
     in_table = False
@@ -465,7 +465,7 @@ class MemoryViewerHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if path == "/chronicle":
-            beats: List[str] = ["# Chronicle Beats\n"]
+            beats: list[str] = ["# Chronicle Beats\n"]
             if _attr("CHRONICLE_DIR").is_dir():
                 for f in sorted(_attr("CHRONICLE_DIR").glob("*.md"), reverse=True):
                     beats.append(f"\n## {f.stem}\n" + _read(f))
@@ -561,7 +561,7 @@ def serve_viewer(host: str = "127.0.0.1", port: int = 8765) -> None:
             print("\nShutting down viewer server.")
 
 
-def export_static_web(dest_dir: Optional[Path] = None) -> Dict[str, Any]:
+def export_static_web(dest_dir: Path | None = None) -> dict[str, Any]:
     """Export memory repository as static HTML website to ~/.agents/memory/export/."""
     target = dest_dir or _attr("EXPORT_DIR")
     target.mkdir(parents=True, exist_ok=True)
@@ -604,7 +604,7 @@ def export_static_web(dest_dir: Optional[Path] = None) -> Dict[str, Any]:
         )
 
     # 4. Chronicle page
-    beats: List[str] = ["# Chronicle Beats\n"]
+    beats: list[str] = ["# Chronicle Beats\n"]
     if _attr("CHRONICLE_DIR").is_dir():
         for f in sorted(_attr("CHRONICLE_DIR").glob("*.md"), reverse=True):
             beats.append(f"\n## {f.stem}\n" + _read(f))

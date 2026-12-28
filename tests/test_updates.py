@@ -3,14 +3,12 @@ from __future__ import annotations
 
 import io
 import json
-import os
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
 from agents_memory import updates as u
-
 
 PKG = "agents-memory"
 CUR = "1.0.0"

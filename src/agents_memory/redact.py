@@ -28,10 +28,12 @@ import os
 import re
 import sys
 import threading
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, List, Optional, Sequence
+from typing import Any
 
-from agents_workspace.redact import REDACTED, Redaction, Redactor as _WorkspaceRedactor
+from agents_workspace.redact import REDACTED, Redaction
+from agents_workspace.redact import Redactor as _WorkspaceRedactor
 from agents_workspace.redact import _sub_extra as _workspace_sub_extra
 
 try:
@@ -75,7 +77,7 @@ _CANARIES = (
 )
 
 _lock = threading.Lock()
-_cache: Optional[tuple] = None
+_cache: tuple | None = None
 _warned: set[str] = set()
 _core = _WorkspaceRedactor((), enabled=True, replacement=REDACTED)
 
@@ -108,7 +110,7 @@ def clear_redact_cache() -> None:
 def redact_secrets(
     text: str,
     *,
-    extra_patterns: Optional[Sequence[str]] = None,
+    extra_patterns: Sequence[str] | None = None,
     use_config: bool = True,
 ) -> Redaction:
     """Replace secret spans in ``text``. Structure outside those spans stays.
@@ -125,7 +127,7 @@ def redact_secrets(
     core = _core.redact(text)
     out = core.text
     count = core.count
-    patterns: List[_ExtraPattern] = []
+    patterns: list[_ExtraPattern] = []
     if use_config:
         patterns.extend(_configured_patterns())
     if extra_patterns:
@@ -136,7 +138,7 @@ def redact_secrets(
     return Redaction(out, count)
 
 
-def _config_path() -> Optional[Path]:
+def _config_path() -> Path | None:
     override = os.environ.get(ENV_CONFIG, "").strip()
     if override:
         return Path(os.path.expanduser(override))
@@ -151,7 +153,7 @@ def _config_path() -> Optional[Path]:
     return Path(root) / CONFIG_NAME
 
 
-def _parse_env_patterns(raw: str) -> List[str]:
+def _parse_env_patterns(raw: str) -> list[str]:
     """``AGENTS_MEMORY_REDACT_PATTERNS`` is a JSON array of strings.
 
     The same shape as ``AGENTS_TRACE_REDACT_EXTRA``. A line list or ``;;``
@@ -175,7 +177,7 @@ def _parse_env_patterns(raw: str) -> List[str]:
     return list(data)
 
 
-def _patterns_from_file(path: Optional[Path]) -> List[str]:
+def _patterns_from_file(path: Path | None) -> list[str]:
     if path is None or not path.is_file():
         return []
     try:
@@ -208,7 +210,7 @@ def _cache_key() -> tuple:
     return (env, str(path), stamp)
 
 
-def _configured_patterns() -> List["_ExtraPattern"]:
+def _configured_patterns() -> list[_ExtraPattern]:
     global _cache
     key = _cache_key()
     with _lock:
@@ -238,10 +240,10 @@ def _op_name(op: Any) -> str:
     return str(getattr(op, "name", op))
 
 
-def _child_patterns(op: Any, av: Any) -> List[Any]:
+def _child_patterns(op: Any, av: Any) -> list[Any]:
     """Sub-patterns of one regex opcode. Repeats are not descended here."""
     name = _op_name(op)
-    children: List[Any] = []
+    children: list[Any] = []
     if name == "SUBPATTERN":
         children.append(av[-1])
     elif name == "BRANCH":
@@ -271,7 +273,7 @@ def _has_opcode(nodes: Any, wanted: str) -> bool:
     return False
 
 
-def _pattern_risk(nodes: Any, *, in_repeat: bool) -> Optional[str]:
+def _pattern_risk(nodes: Any, *, in_repeat: bool) -> str | None:
     """Reject nested quantifiers and quantified alternation.
 
     ``(a+)+`` is nested. ``(a|aa)+`` is one quantifier over an alternation
@@ -297,7 +299,7 @@ def _pattern_risk(nodes: Any, *, in_repeat: bool) -> Optional[str]:
     return None
 
 
-def _lint_extra(source: str) -> Optional[str]:
+def _lint_extra(source: str) -> str | None:
     try:
         parsed = _re_parser.parse(source)
     except re.error:
@@ -332,7 +334,7 @@ def _warn_timeout() -> None:
     _warn_once("extra pattern timed out; redacted through the end of the text")
 
 
-def _finditer(pattern: _ExtraPattern, chunk: str) -> List[Any]:
+def _finditer(pattern: _ExtraPattern, chunk: str) -> list[Any]:
     try:
         if pattern.rx is not None:
             try:
@@ -361,8 +363,8 @@ def _match_at(pattern: _ExtraPattern, text: str, pos: int) -> Any:
         raise
 
 
-def _compile_extra(sources: Sequence[str]) -> List[_ExtraPattern]:
-    compiled: List[_ExtraPattern] = []
+def _compile_extra(sources: Sequence[str]) -> list[_ExtraPattern]:
+    compiled: list[_ExtraPattern] = []
     seen: set[str] = set()
     for raw in sources:
         source = (raw or "").strip()

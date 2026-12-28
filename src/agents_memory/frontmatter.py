@@ -9,7 +9,8 @@ This module is the machine-readable half of abi/HYGIENE.md § Frontmatter schema
 
 from __future__ import annotations
 
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any
 
 from .index import parse_frontmatter_and_content
 

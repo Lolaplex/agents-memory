@@ -21,7 +21,7 @@ import re
 import threading
 import weakref
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from agents_workspace.fileoverlay import effective_file, read_projection_manifest
 
@@ -87,7 +87,7 @@ def project_max_lines() -> int:
     return _env_int(ENV_PROJECT_MAX_LINES, DEFAULT_PROJECT_MAX_LINES)
 
 
-def limits() -> Dict[str, int]:
+def limits() -> dict[str, int]:
     return {
         "max_lines": max_lines(),
         "max_chars": max_chars(),
@@ -98,7 +98,7 @@ def limits() -> Dict[str, int]:
 # --- paths --------------------------------------------------------------------
 
 
-def normalize_project(project: Optional[str]) -> str:
+def normalize_project(project: str | None) -> str:
     """Return a safe project slug, or "" for none. Raises on path-like input."""
     slug = (project or "").strip()
     if not slug or slug in ("*", "all"):
@@ -117,7 +117,7 @@ def _legacy_global_rules_path() -> Path:
     return store.USER_MEMORY / RULES_REL
 
 
-def _rules_read_path(project: Optional[str] = None) -> Optional[Path]:
+def _rules_read_path(project: str | None = None) -> Path | None:
     """Read path honoring synced overlays and the one-release legacy location."""
     path = rules_path(project)
     if project:
@@ -149,7 +149,7 @@ def project_rules_path(project: str) -> Path:
     return store.USER_MEMORY / "projects" / slug / PROJECT_RULES_NAME
 
 
-def rules_path(project: Optional[str] = None) -> Path:
+def rules_path(project: str | None = None) -> Path:
     slug = normalize_project(project)
     return project_rules_path(slug) if slug else global_rules_path()
 
@@ -199,9 +199,9 @@ def _rule_line(raw: str) -> str:
     return _LIST_PREFIX_RE.sub("", stripped).strip()
 
 
-def parse_rules(text: str) -> List[str]:
+def parse_rules(text: str) -> list[str]:
     """One rule per non-empty line. Headings and HTML comments are not rules."""
-    rules: List[str] = []
+    rules: list[str] = []
     for raw in (text or "").splitlines():
         rule = _rule_line(raw)
         if rule:
@@ -209,11 +209,11 @@ def parse_rules(text: str) -> List[str]:
     return rules
 
 
-def _rule_line_indexes(lines: List[str]) -> List[int]:
+def _rule_line_indexes(lines: list[str]) -> list[int]:
     return [i for i, raw in enumerate(lines) if _rule_line(raw)]
 
 
-def _parse_rules_file(path) -> List[str]:
+def _parse_rules_file(path) -> list[str]:
     try:
         if path is None or not path.is_file():
             return []
@@ -222,7 +222,7 @@ def _parse_rules_file(path) -> List[str]:
         return []
 
 
-def _parse_effective_hard_rules(root: Path) -> Tuple[List[str], bool]:
+def _parse_effective_hard_rules(root: Path) -> tuple[list[str], bool]:
     """Rules plus file-presence truth through the source+sync union.
 
     Presence matters even when the parsed rule list is empty: an empty
@@ -237,7 +237,7 @@ def _parse_effective_hard_rules(root: Path) -> Tuple[List[str], bool]:
     return [], False
 
 
-def load_rules(project: Optional[str] = None) -> List[str]:
+def load_rules(project: str | None = None) -> list[str]:
     """Rules from the global file, or from one project overlay. Missing file -> [].
 
     On split user-plane hosts the global frame layers user rules first and
@@ -259,7 +259,7 @@ def load_rules(project: Optional[str] = None) -> List[str]:
             user_rules, user_present = _parse_effective_hard_rules(ms.user_rules)
             ws_rules, ws_present = _parse_effective_hard_rules(ms.workspace_rules)
             if user_rules or ws_rules:
-                out: List[str] = list(user_rules)
+                out: list[str] = list(user_rules)
                 for line in ws_rules:
                     if line not in out:
                         out.append(line)
@@ -276,7 +276,7 @@ def load_rules(project: Optional[str] = None) -> List[str]:
 # --- budget -------------------------------------------------------------------
 
 
-def budget_usage(rules: List[str], project: Optional[str] = None) -> Dict[str, Any]:
+def budget_usage(rules: list[str], project: str | None = None) -> dict[str, Any]:
     chars = len("\n".join(rules))
     if normalize_project(project):
         return {
@@ -293,9 +293,9 @@ def budget_usage(rules: List[str], project: Optional[str] = None) -> Dict[str, A
     }
 
 
-def budget_problems(rules: List[str], project: Optional[str] = None) -> List[str]:
+def budget_problems(rules: list[str], project: str | None = None) -> list[str]:
     usage = budget_usage(rules, project)
-    problems: List[str] = []
+    problems: list[str] = []
     if usage["lines"] > usage["max_lines"]:
         problems.append(f"{usage['lines']}/{usage['max_lines']} rule lines")
     if usage["max_chars"] is not None and usage["chars"] > usage["max_chars"]:
@@ -304,9 +304,9 @@ def budget_problems(rules: List[str], project: Optional[str] = None) -> List[str
 
 
 def check_budget(
-    rules: List[str],
-    project: Optional[str] = None,
-    previous: Optional[List[str]] = None,
+    rules: list[str],
+    project: str | None = None,
+    previous: list[str] | None = None,
 ) -> None:
     """Raise when ``rules`` is over budget.
 
@@ -330,7 +330,7 @@ def check_budget(
 # --- render -------------------------------------------------------------------
 
 
-def render_rules(project: Optional[str] = None, include_global: bool = True) -> str:
+def render_rules(project: str | None = None, include_global: bool = True) -> str:
     """Compact ``<memory_rules>`` block: global rules plus an optional project overlay.
 
     Missing files render as an empty string. ``include_global=False`` renders
@@ -342,7 +342,7 @@ def render_rules(project: Optional[str] = None, include_global: bool = True) -> 
         slug = ""
     global_rules = load_rules() if include_global else []
     overlay = load_rules(slug) if slug else []
-    skill_rules: List[str] = []
+    skill_rules: list[str] = []
     if include_global:
         try:
             from .skills import get_active_skills_rules
@@ -368,7 +368,7 @@ def render_rules(project: Optional[str] = None, include_global: bool = True) -> 
     return "\n".join(lines)
 
 
-def render_rules_data(project: Optional[str] = None) -> Dict[str, Any]:
+def render_rules_data(project: str | None = None) -> dict[str, Any]:
     """Structured view for ``agents-memory context --format json``."""
     slug = normalize_project(project)
     global_rules = load_rules()
@@ -444,7 +444,7 @@ def _write_rules(text: str, slug: str) -> Path:
     return path
 
 
-def save_rules_text(text: str, project: Optional[str] = None, *, user_intent: bool = False) -> Path:
+def save_rules_text(text: str, project: str | None = None, *, user_intent: bool = False) -> Path:
     """Replace a rule file. Only the user-facing CLI passes ``user_intent=True``."""
     _require_user_intent(user_intent)
     path = _write_rules(text, normalize_project(project))
@@ -452,14 +452,14 @@ def save_rules_text(text: str, project: Optional[str] = None, *, user_intent: bo
     return path
 
 
-def _current_lines(project: str) -> List[str]:
+def _current_lines(project: str) -> list[str]:
     path = rules_path(project)
     if path.is_file():
         return path.read_text(encoding="utf-8").splitlines()
     return _header(project).splitlines() + [""]
 
 
-def add_rule(rule: str, project: Optional[str] = None, *, user_intent: bool = False) -> Path:
+def add_rule(rule: str, project: str | None = None, *, user_intent: bool = False) -> Path:
     """Append one rule; drops the matching staged proposal if there is one."""
     _require_user_intent(user_intent)
     from .redact import redact_secrets
@@ -479,7 +479,7 @@ def add_rule(rule: str, project: Optional[str] = None, *, user_intent: bool = Fa
 
 
 def _replace_rule_line(
-    project: Optional[str], number: int, new_rule: Optional[str], *, user_intent: bool
+    project: str | None, number: int, new_rule: str | None, *, user_intent: bool
 ) -> Path:
     _require_user_intent(user_intent)
     slug = normalize_project(project)
@@ -502,11 +502,11 @@ def _replace_rule_line(
     return path
 
 
-def edit_rule(number: int, rule: str, project: Optional[str] = None, *, user_intent: bool = False) -> Path:
+def edit_rule(number: int, rule: str, project: str | None = None, *, user_intent: bool = False) -> Path:
     return _replace_rule_line(project, number, rule, user_intent=user_intent)
 
 
-def remove_rule(number: int, project: Optional[str] = None, *, user_intent: bool = False) -> Path:
+def remove_rule(number: int, project: str | None = None, *, user_intent: bool = False) -> Path:
     return _replace_rule_line(project, number, None, user_intent=user_intent)
 
 
@@ -517,12 +517,12 @@ def _proposal_origin(project: str) -> str:
     return f"project:{project}" if project else "global"
 
 
-def proposal_bullet(rule: str, project: Optional[str] = None) -> str:
+def proposal_bullet(rule: str, project: str | None = None) -> str:
     slug = normalize_project(project)
     return f"[rule @ {_proposal_origin(slug)}] {_clean_rule(rule)}"
 
 
-def propose_rule(rule: str, project: Optional[str] = None) -> Dict[str, Any]:
+def propose_rule(rule: str, project: str | None = None) -> dict[str, Any]:
     """Append a rule proposal to the user staging inbox. Never touches rule files."""
     from .ingest_common import scrub
     from .redact import redact_secrets
@@ -550,7 +550,7 @@ def is_proposals_file(file_id_or_path: str) -> bool:
     return norm == f"user/{PROPOSALS_REL}" or norm.endswith(f"/{PROPOSALS_REL}")
 
 
-def remove_proposal(rule: str, project: Optional[str] = None) -> bool:
+def remove_proposal(rule: str, project: str | None = None) -> bool:
     path = proposals_path()
     if not path.is_file():
         return False
@@ -575,8 +575,8 @@ class RuleDelivery:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._by_session: "weakref.WeakKeyDictionary[Any, set]" = weakref.WeakKeyDictionary()
-        self._by_id: Dict[int, set] = {}
+        self._by_session: weakref.WeakKeyDictionary[Any, set] = weakref.WeakKeyDictionary()
+        self._by_id: dict[int, set] = {}
         self._process: set = set()
 
     def reset(self) -> None:
@@ -593,16 +593,16 @@ class RuleDelivery:
         except TypeError:
             return self._by_id.setdefault(id(session), set())
 
-    def pending_blocks(self, project: str = "", session: Any = None) -> List[str]:
+    def pending_blocks(self, project: str = "", session: Any = None) -> list[str]:
         """Blocks not yet delivered in this session; marks them delivered."""
-        candidates: List[str] = [render_rules()]
+        candidates: list[str] = [render_rules()]
         try:
             slug = normalize_project(project)
         except RulesError:
             slug = ""
         if slug:
             candidates.append(render_rules(slug, include_global=False))
-        out: List[str] = []
+        out: list[str] = []
         with self._lock:
             seen = self._seen(session)
             for block in candidates:
@@ -624,10 +624,10 @@ class RuleDelivery:
 
 DELIVERY = RuleDelivery()
 
-PROJECT_ARG_NAMES: Tuple[str, ...] = ("project", "project_slug")
+PROJECT_ARG_NAMES: tuple[str, ...] = ("project", "project_slug")
 
 
-def project_from_arguments(arguments: Dict[str, Any]) -> str:
+def project_from_arguments(arguments: dict[str, Any]) -> str:
     for name in PROJECT_ARG_NAMES:
         value = arguments.get(name)
         if isinstance(value, str) and value.strip():

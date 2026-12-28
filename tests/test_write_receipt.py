@@ -177,9 +177,8 @@ class WriteReceiptTests(_VaultCase):
         def boom(path: Path, content: str) -> None:
             raise OSError("disk full")
 
-        with patch.object(store, "_write", boom):
-            with self.assertRaises(OSError):
-                store.add_memory(FACT, kind="concept", name="full", auto_sync=False)
+        with patch.object(store, "_write", boom), self.assertRaises(OSError):
+            store.add_memory(FACT, kind="concept", name="full", auto_sync=False)
         self.assertFalse((self.user / "concepts" / "full.md").exists())
 
     def test_readback_mismatch_is_an_error(self) -> None:

@@ -171,8 +171,8 @@ def run_case(case_path: Path, case: dict[str, Any], *, verbose: bool = False) ->
                     elif op == "assert_file":
                         rel = str(step.get("path") or "")
                         root = repo if rel.startswith("repo/") else memory
-                        clean = rel[len("repo/"):] if rel.startswith("repo/") else rel
-                        clean = clean[len("memory/"):] if clean.startswith("memory/") else clean
+                        clean = rel.removeprefix("repo/")
+                        clean = clean.removeprefix("memory/")
                         path = root / clean
                         if not path.is_file():
                             _fail(name, idx, f"missing file {rel}")
@@ -186,7 +186,7 @@ def run_case(case_path: Path, case: dict[str, Any], *, verbose: bool = False) ->
                     elif op == "assert_missing":
                         rel = str(step.get("path") or "")
                         root = repo if rel.startswith("repo/") else memory
-                        clean = rel[len("repo/"):] if rel.startswith("repo/") else rel
+                        clean = rel.removeprefix("repo/")
                         if (root / clean).exists():
                             _fail(name, idx, f"unexpected path exists {rel}")
                     elif op == "search":

@@ -24,7 +24,7 @@ import re
 import sqlite3
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 _WORD = re.compile(r"[a-z0-9]{2,}", re.IGNORECASE)
 _LIVE = "doc_id NOT IN (SELECT doc_id FROM superseded)"
@@ -43,7 +43,7 @@ def enabled() -> bool:
     )
 
 
-def _terms(text: str) -> List[str]:
+def _terms(text: str) -> list[str]:
     # >=3 chars, or 2-char tokens carrying a digit — keeps chain ids
     # (x1, v2) without admitting 'is'/'to' noise.
     return [
@@ -53,7 +53,7 @@ def _terms(text: str) -> List[str]:
     ]
 
 
-def _pair_compress(lines: List[str]) -> str:
+def _pair_compress(lines: list[str]) -> str:
     """Two lines -> the higher-surprise one (merge blocks stay one line)."""
     import math
     from collections import Counter
@@ -140,14 +140,14 @@ def _settle(conn: sqlite3.Connection) -> None:
     # first and merged nodes append at a strictly larger lo.
     from collections import deque
 
-    levels: Dict[int, "deque[str]"] = {}
+    levels: dict[int, deque[str]] = {}
     for did, lvl, _txt in sorted(
         lvl_rows, key=lambda r: (int(r[1]), spans[r[0]][0])
     ):
         levels.setdefault(int(lvl), deque()).append(str(did))
-    meta_rows: List[Tuple[str, int, str]] = []
-    lineage_rows: List[Tuple[str, str]] = []
-    superseded_ids: List[str] = []
+    meta_rows: list[tuple[str, int, str]] = []
+    lineage_rows: list[tuple[str, str]] = []
+    superseded_ids: list[str] = []
     lvl = 0
     # Merges only ever create nodes at lvl+1, so a level that never
     # materialized means nothing above it can exist either.
@@ -188,7 +188,7 @@ def _settle(conn: sqlite3.Connection) -> None:
     )
 
 
-def _rebuild_mtree(target_path: Path, sources: List[Tuple[str, Path, str]]) -> Dict[str, Any]:
+def _rebuild_mtree(target_path: Path, sources: list[tuple[str, Path, str]]) -> dict[str, Any]:
     """Rebuild one plane-local merge-tree db from markdown truth."""
     import time
 
@@ -209,7 +209,7 @@ def _rebuild_mtree(target_path: Path, sources: List[Tuple[str, Path, str]]) -> D
 
         seq = 0
         seen: set[str] = set()
-        doc_mtimes: List[Tuple[str, float]] = []
+        doc_mtimes: list[tuple[str, float]] = []
         with conn:
             for src in sources:
                 doc_id, path = src[0], src[1]
@@ -285,7 +285,7 @@ def ensure_fresh_mtree() -> bool:
     return rebuilt
 
 
-def _descend(conn: sqlite3.Connection, terms: set, node: Tuple) -> List[Tuple]:
+def _descend(conn: sqlite3.Connection, terms: set, node: tuple) -> list[tuple]:
     doc_id, _level, _text = node
     children = conn.execute(
         "SELECT m.doc_id, m.level, m.text FROM lineage l "
@@ -317,13 +317,13 @@ def _descend(conn: sqlite3.Connection, terms: set, node: Tuple) -> List[Tuple]:
     scored = full + partial[: TOPC - len(full)]
     if not scored:
         return [node]
-    out: List[Tuple] = []
+    out: list[tuple] = []
     for c in scored:
         out.extend(_descend(conn, terms, c))
     return out
 
 
-def _plane_targets(scope: str, token: str) -> List[Path]:
+def _plane_targets(scope: str, token: str) -> list[Path]:
     """Plane db paths for one query — mirrors search_hybrid's selection."""
     from .index import _default_index_planes
 
@@ -344,18 +344,18 @@ def _snippet_for(line: str, terms: set) -> str:
     """Bold the query-term occurrences, same <b> marker contract as FTS5
     snippets — consumers read hit['snippet'] lane-agnostically."""
     out = line.strip()
-    spans: List[Tuple[int, int]] = []
+    spans: list[tuple[int, int]] = []
     for t in terms:
         for m in re.finditer(re.escape(t), out, re.IGNORECASE):
             spans.append((m.start(), m.end()))
     spans.sort()
-    merged: List[Tuple[int, int]] = []
+    merged: list[tuple[int, int]] = []
     for s, e in spans:
         if merged and s <= merged[-1][1]:
             merged[-1] = (merged[-1][0], max(merged[-1][1], e))
         else:
             merged.append((s, e))
-    parts: List[str] = []
+    parts: list[str] = []
     pos = 0
     for s, e in merged:
         parts.append(out[pos:s])
@@ -371,7 +371,7 @@ def mtree_search(
     scope: str = "",
     token: str = "",
     limit: int = 10,
-) -> List[Tuple[str, int, str, str, float]]:
+) -> list[tuple[str, int, str, str, float]]:
     """Coverage-complete hits as ``(file_id, line_no, text, snippet, mtime)``.
 
     Coverage-boundary seeding: smallest subtree whose manifest covers every
@@ -382,8 +382,8 @@ def mtree_search(
     if not terms:
         return []
     k = max(1, limit)
-    hits: List[Tuple[str, int, str, str, float]] = []
-    seen_loc: set[Tuple[str, int]] = set()
+    hits: list[tuple[str, int, str, str, float]] = []
+    seen_loc: set[tuple[str, int]] = set()
     for target in _plane_targets(scope, token):
         if not target.is_file():
             continue
@@ -399,14 +399,14 @@ def mtree_search(
                 f"WHERE {wh} ORDER BY (s.hi - s.lo) LIMIT ?",
                 (*terms, SEED_CAP),
             ).fetchall()
-            seeds: List[Tuple] = []
+            seeds: list[tuple] = []
             for did, lvl, txt, lo, hi in cands:
                 if any(lo >= s_lo and hi <= s_hi for *_, s_lo, s_hi in seeds):
                     continue
                 seeds.append((did, lvl, txt, lo, hi))
                 if len(seeds) >= max(k, TOPC):
                     break
-            leaves: List[Tuple] = []
+            leaves: list[tuple] = []
             for seed in seeds:
                 if len(leaves) >= k:
                     break

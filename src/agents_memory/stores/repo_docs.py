@@ -22,8 +22,7 @@ DOC_GLOBS = (
 )
 
 _STOP = frozenset(
-    "the a an and or of to in on for with is are was were be been it its "
-    "that this from by at as not but".split()
+    ["the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with", "is", "are", "was", "were", "be", "been", "it", "its", "that", "this", "from", "by", "at", "as", "not", "but"]
 )
 
 

@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import os
 import stat
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator
 
 try:
-    from agents_workspace.fileoverlay import is_link_or_reparse as _aw_is_link_or_reparse
+    from agents_workspace.fileoverlay import (
+        is_link_or_reparse as _aw_is_link_or_reparse,
+    )
 except Exception:  # agents-workspace is optional for standalone use
     _aw_is_link_or_reparse = None
 

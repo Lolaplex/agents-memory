@@ -18,8 +18,9 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Any, Iterable, List, Optional, Sequence, Tuple
+from typing import Any
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS vectors (
@@ -111,14 +112,14 @@ def _unpack(blob: bytes) -> array.array:
     return arr
 
 
-def _normalize(vec: Sequence[float]) -> List[float]:
+def _normalize(vec: Sequence[float]) -> list[float]:
     norm = math.sqrt(sum(float(x) * float(x) for x in vec))
     if not norm:
         return [0.0 for _ in vec]
     return [float(x) / norm for x in vec]
 
 
-def embed_texts(texts: Sequence[str], *, provider_name: str = "", model: str = "", url: str = "") -> List[List[float]]:
+def embed_texts(texts: Sequence[str], *, provider_name: str = "", model: str = "", url: str = "") -> list[list[float]]:
     """Embed one batch or raise a loud provider/configuration error."""
     if not texts:
         return []
@@ -170,7 +171,7 @@ def rank_documents(
     *,
     limit: int = 60,
     embedder: Any = None,
-) -> List[Tuple[str, float]]:
+) -> list[tuple[str, float]]:
     """Rank sqlite document rows by cached dense cosine similarity.
 
     ``rows`` uses index.py's document row shape:
@@ -231,7 +232,7 @@ def rank_documents(
                     raise RuntimeError("embedding provider returned wrong batch size")
                 with conn:
                     conn.execute(
-                        "DELETE FROM vectors WHERE id IN (%s)" % ",".join("?" for _ in batch),
+                        "DELETE FROM vectors WHERE id IN ({})".format(",".join("?" for _ in batch)),
                         [x[0] for x in batch],
                     )
                     for item, vec in zip(batch, vectors):
@@ -266,5 +267,5 @@ def rank_documents(
         conn.close()
 
 
-def semantic_lane_rows(target_path: Path, doc_rows: Iterable[tuple], query: str, limit: int) -> List[Tuple[str, float]]:
+def semantic_lane_rows(target_path: Path, doc_rows: Iterable[tuple], query: str, limit: int) -> list[tuple[str, float]]:
     return rank_documents(query, doc_rows, cache_path_for_index(target_path), limit=limit)

@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from typing import Any, List
+from typing import Any
 
 from . import __version__ as ABI_VERSION
 
@@ -87,8 +87,8 @@ def build_omnisearch_parser() -> argparse.ArgumentParser:
 
 
 def cli_spec(parser: argparse.ArgumentParser, *, name: str, description: str = "") -> dict[str, Any]:
-    options: List[dict[str, Any]] = []
-    arguments: List[dict[str, Any]] = []
+    options: list[dict[str, Any]] = []
+    arguments: list[dict[str, Any]] = []
     for action in parser._actions:
         item = _action_spec(action)
         if not item:
@@ -162,8 +162,8 @@ def injection_spec() -> dict[str, Any]:
 
 
 def full_spec() -> dict[str, Any]:
-    from .sync import build_parser as sync_parser
     from .inventory import build_parser as inventory_parser
+    from .sync import build_parser as sync_parser
 
     sync = cli_spec(
         sync_parser(),

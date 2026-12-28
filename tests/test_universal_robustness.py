@@ -1,8 +1,6 @@
 """Tests for universal robustness, auto-discovery, secret blacklist, and priority features."""
 from __future__ import annotations
 
-import json
-import os
 import sys
 import tempfile
 import threading
@@ -14,8 +12,8 @@ _SRC = str(Path(__file__).resolve().parent.parent / "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
-from agents_memory import store, ingest_common
-from agents_memory.ingest_common import PII, is_secret_or_env_path, scrub
+from agents_memory import store
+from agents_memory.ingest_common import is_secret_or_env_path, scrub
 
 
 class UniversalRobustnessTests(unittest.TestCase):

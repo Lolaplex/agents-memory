@@ -5,8 +5,8 @@ import json
 import re
 import tempfile
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Dict, List
 
 from . import ingest_common
 from .ingest_catalog import brain_rows
@@ -18,7 +18,13 @@ from .ingest_common import (
     scrub,
     write_staging,
 )
-from .ingest_config import extract_max_bullets, get_source, list_sources, load_ingest, resolve_source_roots
+from .ingest_config import (
+    extract_max_bullets,
+    get_source,
+    list_sources,
+    load_ingest,
+    resolve_source_roots,
+)
 from .walksafe import _walk_files
 
 
@@ -35,8 +41,8 @@ def _parts_text(content: object) -> str:
     return "\n".join(bits)
 
 
-def user_messages(conv: dict) -> List[str]:
-    out: List[str] = []
+def user_messages(conv: dict) -> list[str]:
+    out: list[str] = []
     mapping = conv.get("mapping") or {}
     for node in mapping.values():
         if not isinstance(node, dict):
@@ -64,9 +70,9 @@ def unzip_export(src: Path, dest: Path | None = None) -> Path:
     raise FileNotFoundError(f"not an Open AI GDPR export zip or folder: {src}")
 
 
-def _dedupe_bullets(lines: List[str]) -> List[str]:
+def _dedupe_bullets(lines: list[str]) -> list[str]:
     seen: set[str] = set()
-    out: List[str] = []
+    out: list[str] = []
     for line in lines:
         key = re.sub(r"\s+", " ", line.lower())
         if key in seen:
@@ -76,8 +82,8 @@ def _dedupe_bullets(lines: List[str]) -> List[str]:
     return out
 
 
-def extract_openai(src: dict) -> List[str]:
-    lines: List[str] = []
+def extract_openai(src: dict) -> list[str]:
+    lines: list[str] = []
     for root in resolve_source_roots(src):
         export = root
         if root.suffix.lower() == ".zip":
@@ -98,8 +104,8 @@ def extract_openai(src: dict) -> List[str]:
     return _dedupe_bullets(lines)
 
 
-def _jsonl_user_lines(path: Path, parse_user) -> List[tuple[str, str]]:
-    rows: List[tuple[str, str]] = []
+def _jsonl_user_lines(path: Path, parse_user) -> list[tuple[str, str]]:
+    rows: list[tuple[str, str]] = []
     try:
         with path.open(encoding="utf-8", errors="replace") as fh:
             for line in fh:
@@ -112,8 +118,8 @@ def _jsonl_user_lines(path: Path, parse_user) -> List[tuple[str, str]]:
     return rows
 
 
-def extract_agent_jsonl(src: dict) -> List[str]:
-    lines: List[str] = []
+def extract_agent_jsonl(src: dict) -> list[str]:
+    lines: list[str] = []
     for root in resolve_source_roots(src):
         if (root / "agent-transcripts").is_dir():
             paths = sorted(_walk_files(root / "agent-transcripts", ".jsonl", depths=(2,)))
@@ -160,7 +166,7 @@ def extract_agent_jsonl(src: dict) -> List[str]:
                 if not texts and isinstance(content, str):
                     texts.append(content)
                 blob = "\n".join(texts)
-                m = re.search(r"<user_query>\s*(.*?)\s*</user_query>", blob, re.S)
+                m = re.search(r"<user_query>\s*(.*?)\s*</user_query>", blob, re.DOTALL)
                 if m:
                     return m.group(1)[:80], m.group(1)
                 if blob.strip():
@@ -174,8 +180,8 @@ def extract_agent_jsonl(src: dict) -> List[str]:
     return _dedupe_bullets(lines)
 
 
-def extract_copilot_jsonl(src: dict) -> List[str]:
-    lines: List[str] = []
+def extract_copilot_jsonl(src: dict) -> list[str]:
+    lines: list[str] = []
     for root in resolve_source_roots(src):
         if not root.is_dir():
             continue
@@ -234,8 +240,8 @@ def extract_copilot_jsonl(src: dict) -> List[str]:
     return _dedupe_bullets(lines)
 
 
-def extract_claude_jsonl(src: dict) -> List[str]:
-    lines: List[str] = []
+def extract_claude_jsonl(src: dict) -> list[str]:
+    lines: list[str] = []
     for root in resolve_source_roots(src):
         for path in sorted(_walk_files(root, ".jsonl")):
 
@@ -263,11 +269,11 @@ def extract_claude_jsonl(src: dict) -> List[str]:
 
 BRAIN_ARTIFACTS = ("task.md", "walkthrough.md", "implementation_plan.md")
 ANTIGRAVITY_TRANSCRIPT = Path(".system_generated") / "logs" / "transcript.jsonl"
-USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
+USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
 
 
-def _extract_brain_artifact_bullets(brain: Path, title: str) -> List[str]:
-    lines: List[str] = []
+def _extract_brain_artifact_bullets(brain: Path, title: str) -> list[str]:
+    lines: list[str] = []
     for name in BRAIN_ARTIFACTS:
         md = brain / name
         if not md.is_file():
@@ -298,7 +304,7 @@ def _parse_antigravity_transcript_obj(obj: dict, title: str) -> tuple[str, str]:
     return clip(text, 80), text
 
 
-def _extract_antigravity_transcript(brain: Path, title: str) -> List[str]:
+def _extract_antigravity_transcript(brain: Path, title: str) -> list[str]:
     path = brain / ANTIGRAVITY_TRANSCRIPT
     if not path.is_file():
         return []
@@ -306,7 +312,7 @@ def _extract_antigravity_transcript(brain: Path, title: str) -> List[str]:
     def parse(obj, _title=title, _path=path):
         return _parse_antigravity_transcript_obj(obj, _title)
 
-    lines: List[str] = []
+    lines: list[str] = []
     for t, raw in _jsonl_user_lines(path, parse):
         text = scrub(raw)
         if keep_user_line(t, text):
@@ -314,8 +320,8 @@ def _extract_antigravity_transcript(brain: Path, title: str) -> List[str]:
     return lines
 
 
-def extract_antigravity_brain(src: dict) -> List[str]:
-    lines: List[str] = []
+def extract_antigravity_brain(src: dict) -> list[str]:
+    lines: list[str] = []
     label = str(src.get("label") or src.get("id"))
     for root in resolve_source_roots(src):
         for _label, title, brain_path in brain_rows(label, root):
@@ -325,8 +331,8 @@ def extract_antigravity_brain(src: dict) -> List[str]:
     return _dedupe_bullets(lines)
 
 
-def extract_pi_jsonl(src: dict) -> List[str]:
-    lines: List[str] = []
+def extract_pi_jsonl(src: dict) -> list[str]:
+    lines: list[str] = []
     for root in resolve_source_roots(src):
         for path in sorted(_walk_files(root, ".jsonl")):
 
@@ -351,7 +357,7 @@ def extract_pi_jsonl(src: dict) -> List[str]:
     return _dedupe_bullets(lines)
 
 
-EXTRACTORS: Dict[str, Callable[[dict], List[str]]] = {
+EXTRACTORS: dict[str, Callable[[dict], list[str]]] = {
     "openai-export": extract_openai,
     "agent-jsonl": extract_agent_jsonl,
     "copilot-jsonl": extract_copilot_jsonl,

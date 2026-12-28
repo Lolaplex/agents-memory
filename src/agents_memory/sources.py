@@ -21,9 +21,10 @@ from __future__ import annotations
 import os
 import stat as _stat
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterator, List, NamedTuple, Optional, Tuple
+from typing import NamedTuple
 
 _TTL_ENV = "AGENTS_MEMORY_CORPUS_TTL"
 _DEFAULT_TTL = 2.0
@@ -49,7 +50,7 @@ class SourceEntry:
     plane: str           # "user" | "workspace" | "project"
     project: str         # slug for project-plane entries, else ""
     rel: str             # posix path under its plane root
-    parts: Tuple[str, ...]
+    parts: tuple[str, ...]
     mtime_ns: int
     size: int
 
@@ -58,11 +59,11 @@ class SourceEntry:
 class CorpusSnapshot:
     generation: int
     taken_at: float
-    entries: Tuple[SourceEntry, ...]
-    roots: Tuple[_Root, ...] = ()
-    by_id: Dict[str, SourceEntry] = field(default_factory=dict)
-    by_path: Dict[str, SourceEntry] = field(default_factory=dict)
-    project_extras: Tuple[Tuple[str, Path], ...] = ()  # (slug, detail_path)
+    entries: tuple[SourceEntry, ...]
+    roots: tuple[_Root, ...] = ()
+    by_id: dict[str, SourceEntry] = field(default_factory=dict)
+    by_path: dict[str, SourceEntry] = field(default_factory=dict)
+    project_extras: tuple[tuple[str, Path], ...] = ()  # (slug, detail_path)
 
 
 @dataclass(frozen=True)
@@ -73,12 +74,12 @@ class _Root:
     project: str
 
 
-_snapshot: Optional[CorpusSnapshot] = None
+_snapshot: CorpusSnapshot | None = None
 _dirty = True
 _dirs_fp = 0
 
 
-def _dirs_fingerprint(roots: List[_Root]) -> int:
+def _dirs_fingerprint(roots: list[_Root]) -> int:
     """Structural change probe: count + max mtime_ns over all directories.
 
     Directory mtimes move on create/delete/rename inside them, so a new or
@@ -90,7 +91,7 @@ def _dirs_fingerprint(roots: List[_Root]) -> int:
     file_count = 0
     newest = 0
     for r in roots:
-        stack: List[Path] = [r.root]
+        stack: list[Path] = [r.root]
         while stack:
             d = stack.pop()
             try:
@@ -153,14 +154,14 @@ def invalidate_path(path: Path) -> None:
             continue
 
 
-def _scan_markdown(root: Path) -> Iterator[Tuple[Path, os.stat_result]]:
+def _scan_markdown(root: Path) -> Iterator[tuple[Path, os.stat_result]]:
     """Recursive scandir walk yielding ``(path, lstat_result)`` for .md files.
 
     DirEntry stat is taken from the directory listing — zero extra syscalls
     per entry on Windows, one lstat per entry elsewhere. Skips reparse/link
     targets, same contract as ``walksafe._walk_files``.
     """
-    stack: List[Path] = [root]
+    stack: list[Path] = [root]
     while stack:
         d = stack.pop()
         try:
@@ -184,14 +185,14 @@ def _scan_markdown(root: Path) -> Iterator[Tuple[Path, os.stat_result]]:
                 yield Path(d) / e.name, st
 
 
-def _plane_roots() -> Tuple[List[_Root], List[Tuple[str, Path]]]:
+def _plane_roots() -> tuple[list[_Root], list[tuple[str, Path]]]:
     """Which roots exist right now — reuses the same plane predicates the
     file iterators apply, so the snapshot mirrors them exactly."""
     from . import store as _store
 
     ms = _store.memory_store()
-    roots: List[_Root] = []
-    extras: List[Tuple[str, Path]] = []
+    roots: list[_Root] = []
+    extras: list[tuple[str, Path]] = []
     if not _store._planeless_shared_workspace(ms):
         roots.append(
             _Root(Path(_store._attr("USER_MEMORY")), "user", "user", "")
@@ -221,13 +222,13 @@ def _plane_roots() -> Tuple[List[_Root], List[Tuple[str, Path]]]:
     return roots, extras
 
 
-def _roots_key(roots: List[_Root]) -> Tuple[str, ...]:
+def _roots_key(roots: list[_Root]) -> tuple[str, ...]:
     return tuple(sorted(os.path.normcase(str(r.root)) for r in roots))
 
 
 def _build_snapshot(generation: int) -> CorpusSnapshot:
     roots, extras = _plane_roots()
-    entries: List[SourceEntry] = []
+    entries: list[SourceEntry] = []
     seen_ids: set[str] = set()
     for r in roots:
         if not r.root.is_dir():
@@ -285,7 +286,7 @@ def corpus_snapshot(force: bool = False) -> CorpusSnapshot:
     return _snapshot
 
 
-def iter_index_sources(plane: str = "all") -> List[IndexSource]:
+def iter_index_sources(plane: str = "all") -> list[IndexSource]:
     """Snapshot-backed ``index.iter_index_sources``: ``(doc_id, path, project,
     mtime_ns)`` rows, skipping ``.index``/``export``/``mirror`` dirs.
 
@@ -305,7 +306,7 @@ def iter_index_sources(plane: str = "all") -> List[IndexSource]:
         wanted = user_rows + [
             e for e in entries if e.plane == "workspace" and e.doc_id not in seen
         ]
-    out: List[IndexSource] = []
+    out: list[IndexSource] = []
     for e in wanted:
         if any(part in (".index", "export", "mirror") for part in e.parts):
             continue
@@ -313,7 +314,7 @@ def iter_index_sources(plane: str = "all") -> List[IndexSource]:
     return out
 
 
-def memory_files_for(plane: str, slug: str = "") -> List[Path]:
+def memory_files_for(plane: str, slug: str = "") -> list[Path]:
     """Snapshot-backed file lists for the iter_*_memory_files family.
 
     ``plane`` is "user" | "workspace" | "project"; mirrors the legacy

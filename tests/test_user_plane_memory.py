@@ -442,8 +442,9 @@ class TestWorkspaceEnvContract(UserPlaneCase):
             self.assertEqual(rules.count("shared-rule-canary"), 1)
 
     def test_split_tombstoned_or_empty_rules_do_not_resurrect_legacy_mirror(self):
-        from agents_memory.rules import load_rules
         from agents_workspace.fileoverlay import PROJECTION_VERSION
+
+        from agents_memory.rules import load_rules
 
         user, ws = self.split_fixture()
         legacy = user.memory / "rules" / "HARD.md"

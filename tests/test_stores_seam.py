@@ -5,8 +5,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from agents_memory import store as memory_store_mod
-from agents_memory.stores.repo_docs import RepoDocsStore
 from agents_memory.stores.registry import list_stores
+from agents_memory.stores.repo_docs import RepoDocsStore
 from agents_memory.stores.search import search_stores
 from agents_memory.stores.traces import TracesStore
 

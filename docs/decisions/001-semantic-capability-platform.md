@@ -68,7 +68,7 @@ Relation frontmatter keys (`refs`, `supersedes`, `same_as`, `at_project`) align 
 - noble-kepler and agents-memory must keep `examples/flow/` in sync (PARITY.md enforces).
 - New capabilities require scope declarations, not ad-hoc HTTP routes.
 - Dumbo is the first non-TUI consumer of plexd — validates that the HTTP surface is sufficient.
-- agents-bench L2 findings gate index implementation choices (Wave 003/009 dependency).
+- lolaplex-bench L2 findings gate index implementation choices (Wave 003/009 dependency).
 
 ## Alternatives considered
 

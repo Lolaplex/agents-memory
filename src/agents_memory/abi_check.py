@@ -78,11 +78,8 @@ def _tool_names() -> list[str]:
         # module functions which are the public contract names in this repo.
         for name in (
             "search_memory", "add_memory", "read_memory_file", "write_memory_file",
-            "propose_rule", "auto_distill", "get_staging_inbox", "distill_batch",
-            "get_project_memories", "delete_memory", "list_projects",
-            "inventory_projects", "register_project", "ignore_project",
-            "sync_local_agents_md", "get_related", "detect_import_sources",
-            "memory_zoom", "omnisearch",
+            "propose_rule", "get_project_memories", "delete_memory",
+            "list_projects", "register_project", "sync_local_agents_md",
         ):
             if callable(getattr(mcp_server, name, None)):
                 names.add(name)

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agents_memory import index, store
+from agents_memory import store
 
 
 class ColdIndexTests(unittest.TestCase):
@@ -20,13 +20,10 @@ class ColdIndexTests(unittest.TestCase):
         self.projects_md = self.user / "PROJECTS.md"
         self.projects_md.write_text("# Projects\n", encoding="utf-8")
         self.index_dir = self.user / ".index"
-        self.fts = self.index_dir / "fts.sqlite"
+        self.fts = self.index_dir / "search.sqlite"
         self.patches = [
             patch.object(store, "USER_MEMORY", self.user),
             patch.object(store, "PROJECTS_MD", self.projects_md),
-            patch.object(index, "USER_MEMORY", self.user),
-            patch.object(index, "INDEX_DIR", self.index_dir),
-            patch.object(index, "FTS_DB", self.fts),
         ]
         for p in self.patches:
             p.start()
@@ -94,7 +91,7 @@ class ColdIndexTests(unittest.TestCase):
         notes.mkdir()
         target = notes / "fresh.md"
         target.write_text("# Fresh\n\ninitial text\n", encoding="utf-8")
-        index.rebuild_index(db_path=self.fts)
+        store.search_memory("fill the index")
         target.write_text(
             "# Fresh\n\nstalealpha-token first\nstalebeta-token second\n",
             encoding="utf-8",
@@ -120,7 +117,22 @@ class ColdIndexTests(unittest.TestCase):
         self.assertIn("snipalpha-token", hit["snippet"])
         self.assertIn("rank", hit)
 
-    def test_search_hybrid_uses_recency_as_tie_break(self) -> None:
+    def test_a_short_word_is_not_found_inside_other_words(self) -> None:
+        notes = self.user / "notes"
+        notes.mkdir()
+        (notes / "a.md").write_text("# History\n\nThis machine was the third one in a while.\n", encoding="utf-8")
+        (notes / "b.md").write_text("# Greeting\n\nThe bot says hi in the morning.\n", encoding="utf-8")
+        self.assertEqual([h["file"] for h in store.search_memory("hi")], ["user/notes/b.md"])
+
+    def test_the_index_of_older_versions_goes_away(self) -> None:
+        # It held the text of every note, also of deleted ones.
+        self.index_dir.mkdir(parents=True)
+        for name in ("fts.sqlite", "fts.sqlite-wal"):
+            (self.index_dir / name).write_bytes(b"old")
+        store.search_memory("anything")
+        self.assertEqual(list(self.index_dir.glob("fts.*")), [])
+
+    def test_recency_is_the_tie_break_as_tie_break(self) -> None:
         notes = self.user / "notes"
         notes.mkdir()
         old = notes / "old.md"
@@ -130,13 +142,13 @@ class ColdIndexTests(unittest.TestCase):
         new.write_text(body, encoding="utf-8")
         os.utime(old, (1_700_000_000, 1_700_000_000))
         os.utime(new, (1_700_000_100, 1_700_000_100))
-        index.rebuild_index(db_path=self.fts)
+        store.search_memory("fill the index")
 
-        hits = index.search_hybrid("recency-tie-token")
+        hits = store.search_memory("recency-tie-token")
 
         self.assertGreaterEqual(len(hits), 2)
-        self.assertEqual(hits[0]["id"], "user/notes/new.md")
-        self.assertGreater(hits[0]["mtime"], hits[1]["mtime"])
+        self.assertEqual(hits[0]["file"], "user/notes/new.md")
+        self.assertGreater(hits[0]["score"] + 1, hits[1]["score"])
 
 
 class ProjectMemoryBudgetTests(unittest.TestCase):

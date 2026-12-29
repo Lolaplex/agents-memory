@@ -50,8 +50,8 @@ Multi-device sync lives in **`agents-sync`**, not in this package. `agents-memor
 | Manual sync | Workstation | `agents-sync sync` (bi-directional), `agents-sync push`, `agents-sync pull` |
 | Disconnect | Workstation | `agents-sync disconnect` |
 | Ingest catalog+extract | **Workstation** (chat graves local) | MCP `ingest_catalog` + `ingest_extract` or `ingest run` |
-| Distill staging | **Local** | MCP `get_staging_inbox` → `distill_batch` / `auto_distill`. Noise pass after extract when inbox >= threshold |
-| Inventory / register | **Local** | MCP `inventory_projects` / `register_project` |
+| Distill staging | **Local** | CLI `distill --json` → `distill --batch` / `--auto`. Noise pass after extract when inbox >= threshold |
+| Inventory / register | **Local** | CLI `inventory` / MCP `register_project` |
 | Search / CRUD | **Local** | MCP `search_memory`, `add_memory`, … |
 | Repo facts | **Local repo** | MCP `add_memory(project=…)` → `<repo>/.agents/memory/` |
 
@@ -59,13 +59,13 @@ The IDE MCP entry stays `agents-memory`; sync runs as a separate `agents-sync` p
 
 ## Inventory workflow
 
-1. Run `python -m agents_memory inventory` (or MCP `inventory_projects`).
+1. Run `python -m agents_memory inventory`.
 2. Show the user a tight list:
    - **unknown**: on disk, not in memory
    - **missing**: in memory, path gone
 3. For each **unknown**, ask (or infer if obvious):
    - **add** → role + stack (one line each)
-   - **ignore** → never list again (`ignore_project` / `--ignore SLUG`)
+   - **ignore** → never list again (`--ignore SLUG`)
    - **skip** → leave for later
 4. Register adds write `PROJECTS.md`, `projects/<slug>/README.md` (link), and `<repo>/.agents/memory/` **files** (`README.md`, `staging/captured.md`), then sync inject. No empty folders. No repo `.cursor/`.
 5. For **missing**: confirm delete from `PROJECTS.md` or fix the path. Do not guess a new path.

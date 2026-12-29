@@ -20,9 +20,6 @@ Vault CRUD (MCP mirror):
   read FILE_ID              Raw markdown / rule file
   write FILE_ID [--file P]  Overwrite file (TEXT args, --file, or stdin)
   delete MEMORY_ID          Drop one search hit line (file.md:N)
-  related MEMORY_ID         Follow frontmatter refs/supersedes/same_as
-  zoom [NODE_ID]            Hierarchical memory tree (--depth N --query Q --json)
-  omnisearch QUERY          Cross-plane memory/tree/traces/docs search (--json)
 
 Hard rules (rules/HARD.md, projects/<slug>/RULES.md):
   context [--project SLUG] [--format md|json]  Rendered <memory_rules> block
@@ -37,22 +34,20 @@ Projects / inject:
   projects [SLUG]           List projects, or dump one project's memory
 
 Staging / ingest (CLI-owned):
-  distill [--auto]          Staging inbox peek, or auto_distill
+  distill [--auto]          Staging inbox peek, or triage the obvious
+  distill --json | --batch  Whole inbox as JSON | file or drop bullets, JSON list on stdin
   ingest catalog|detect|extract|run|status
   consolidate               Move clone leaks into ~/.agents/memory
 
 Ops:
   check                     Mechanical store health (read-only, no LLM)
   abi-check [DIR]           Run versioned ABI conformance fixtures
-  rebuild-index             Rebuild disposable FTS5 cache
-  serve [PORT]              Local memory browser (default 8765)
-  web [DIR]                 Static HTML export
   reset --yes               Clear local memory caches / temp state
   mcp                       stdio MCP clerk (always local markdown)
   help-json                 Machine-readable CLI + injection spec
 
 Aliases: init→sync --init | cat|get→read | save→add | put→write |
-  list-projects→projects | ingest-chats→ingest catalog | index→rebuild-index | clean→reset
+  list-projects→projects | ingest-chats→ingest catalog | clean→reset
 Deprecated: extract-openai → use ingest extract (openai-export source)
 """
 
@@ -98,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
 
         return run(rest)
     if cmd == "distill":
-        from .store import auto_distill_noise_pass, get_staging_inbox
+        from .store import auto_distill_noise_pass, distill_batch, get_staging_inbox
 
         if "--auto" in rest or "-a" in rest:
             res = auto_distill_noise_pass(max_rounds=10, batch_size=100, auto_sync=True)
@@ -108,6 +103,22 @@ def main(argv: list[str] | None = None) -> int:
             if res.get("errors"):
                 for err in res["errors"]:
                     print(f"  Error: {err}")
+            return 0
+
+        if "--batch" in rest:
+            import json
+
+            try:
+                done = distill_batch(json.load(sys.stdin))
+            except (TypeError, ValueError) as e:
+                print(f"Error distilling: {e}", file=sys.stderr)
+                return 1
+            print(json.dumps(done, indent=2, ensure_ascii=False))
+            return 1 if done["errors"] else 0
+        if "--json" in rest:
+            import json
+
+            print(json.dumps(get_staging_inbox(limit=0), indent=2, ensure_ascii=False))
             return 0
 
         inbox = get_staging_inbox(limit=15)
@@ -154,29 +165,6 @@ def main(argv: list[str] | None = None) -> int:
         from .check import main as run_check
 
         return run_check(rest)
-    if cmd == "serve":
-        from .viewer import serve_viewer
-
-        port = int(rest[0]) if rest and rest[0].isdigit() else 8765
-        serve_viewer(port=port)
-        return 0
-    if cmd == "web":
-        from .viewer import export_static_web
-
-        out_dir = Path(rest[0]) if rest else None
-        res = export_static_web(dest_dir=out_dir)
-        print(
-            f"Exported static memory website: {res['files']} files to {res['export_dir']}"
-        )
-        return 0
-    if cmd in ("rebuild-index", "rebuild_index", "index"):
-        from .index import rebuild_index
-
-        res = rebuild_index()
-        print(
-            f"Indexed {res['indexed']} markdown documents in {res['duration_ms']}ms -> {res['db_path']}"
-        )
-        return 0
     if cmd in ("read", "cat", "get"):
         from .store import read_memory_file
 
@@ -265,93 +253,6 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as e:
             print(f"Error deleting memory '{memory_id}': {e}", file=sys.stderr)
             return 1
-    if cmd in ("related", "rels"):
-        import argparse
-        import json
-
-        parser = argparse.ArgumentParser(prog="agents_memory related")
-        parser.add_argument("memory_id", help="Search hit id or document id")
-        parser.add_argument("--limit", "-n", type=int, default=5)
-        try:
-            ns = parser.parse_args(rest)
-        except SystemExit:
-            return 2
-        from .index import get_related
-
-        try:
-            res = get_related(ns.memory_id.strip(), limit=ns.limit)
-            print(json.dumps(res, indent=2, ensure_ascii=False))
-            return 0
-        except Exception as e:
-            print(f"Error fetching related for '{ns.memory_id}': {e}", file=sys.stderr)
-            return 1
-    if cmd == "zoom":
-        import json
-
-        from .cli_help import build_zoom_parser
-
-        parser = build_zoom_parser()
-        try:
-            ns = parser.parse_args(rest)
-        except SystemExit:
-            return 2
-        from .tree import default_memory_root, render_markdown
-        from .tree import zoom as memory_tree_zoom
-
-        try:
-            result = memory_tree_zoom(
-                default_memory_root(),
-                ns.node_id,
-                depth=ns.depth,
-                query=ns.query,
-            )
-        except Exception as e:
-            message = e.args[0] if e.args else str(e)
-            print(f"Error zooming memory tree: {message}", file=sys.stderr)
-            return 1
-        if ns.json_output:
-            print(json.dumps(result, indent=2, ensure_ascii=False))
-        else:
-            print(render_markdown(result))
-        return 0
-    if cmd == "omnisearch":
-        import json
-
-        from .cli_help import build_omnisearch_parser
-
-        parser = build_omnisearch_parser()
-        try:
-            ns = parser.parse_args(rest)
-        except SystemExit:
-            return 2
-        from .omnisearch import omnisearch as run_omnisearch
-
-        planes = [part.strip() for part in ns.planes.split(",") if part.strip()]
-        try:
-            result = run_omnisearch(
-                " ".join(ns.query),
-                planes=planes or None,
-                limit=ns.limit,
-                project=ns.project,
-            )
-        except Exception as e:
-            message = e.args[0] if e.args else str(e)
-            print(f"Error running omnisearch: {message}", file=sys.stderr)
-            return 1
-        if ns.json_output:
-            print(json.dumps(result, indent=2, ensure_ascii=False))
-        else:
-            if not result["hits"]:
-                print(f"No omnisearch hits for '{result['query']}'")
-                return 0
-            print(f"{result['total']} omnisearch hits:")
-            for hit in result["hits"]:
-                print(f"- [{hit['plane']}] {hit['title']} `{hit['id']}`")
-                if hit.get("snippet"):
-                    print(f"  {hit['snippet']}")
-                if hit.get("ref"):
-                    print(f"  ref: {hit['ref']}")
-        return 0
     if cmd in ("projects", "list-projects", "list_projects"):
         from .store import get_project_memories, parse_projects
 

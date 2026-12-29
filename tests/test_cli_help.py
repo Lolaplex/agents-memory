@@ -53,13 +53,9 @@ class HelpJsonTests(unittest.TestCase):
             "read",
             "write",
             "delete",
-            "related",
             "distill",
             "ingest",
             "check",
-            "rebuild-index",
-            "serve",
-            "web",
             "reset",
             "mcp",
             "extract-openai",
@@ -75,7 +71,6 @@ class HelpJsonTests(unittest.TestCase):
         self.assertTrue(commands["extract-openai"].get("deprecated"))
         self.assertIn("write", spec["scripts_no_flags"])
         self.assertIn("delete", spec["scripts_no_flags"])
-        self.assertIn("related", spec["scripts_no_flags"])
 
 
 if __name__ == "__main__":

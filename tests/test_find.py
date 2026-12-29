@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agents_memory import index, store
+from agents_memory import store
 
 
 def _isolated_env(tmp: str, root: Path) -> dict[str, str]:
@@ -114,8 +114,8 @@ class WordFormTests(unittest.TestCase):
             }
             with patch.dict(os.environ, env, clear=False):
                 os.environ.pop("AGENTS_MEMORY_PATH", None)
-                ws_hits = index.search_hybrid("speicherlimit geheimnis", scope="workspace")
-            self.assertEqual([h["id"] for h in ws_hits if h["id"].startswith("user/")], [])
+                ws_hits = store.search_memory("speicherlimit geheimnis", scope="workspace")
+            self.assertEqual([h["file"] for h in ws_hits if h["file"].startswith("user/")], [])
 
 
 class OneSearchTests(unittest.TestCase):

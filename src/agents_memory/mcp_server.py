@@ -16,17 +16,13 @@ from . import rules as rules_mod
 from .receipt import MemoryReceipt, render_mcp_receipt
 from .redact import annotate_success, redaction_notice
 from .store import add_memory as store_add
-from .store import auto_distill as store_auto_distill
 from .store import delete_memory as store_delete
 from .store import (
     ensure_memory_layout,
-    ignore_slug,
     inject_into_repo,
-    inventory_report,
     maybe_run_startup_noise_pass,
     parse_projects,
     projects_for_agent,
-    staging_status_summary,
     sync_injection,
 )
 from .store import get_project_memories as store_get_project
@@ -234,56 +230,6 @@ def propose_rule(rule: str, project: str = "") -> str:
 
 
 @mcp.tool()
-def auto_distill(limit: int = 50, discard_noise: bool = True) -> str:
-    """Automatically classify and distill staging bullets (discard obvious noise/chatter, promote standard facts/preferences) and auto-sync immediately."""
-    try:
-        res = store_auto_distill(limit=limit, discard_noise=discard_noise, auto_sync=None)
-        return json.dumps(res, indent=2, ensure_ascii=False)
-    except Exception as e:
-        return f"Error in auto_distill: {e}"
-
-
-@mcp.tool()
-def get_staging_inbox(project: str = "", limit: int = 20) -> str:
-    """Fetch un-distilled bullets from staging, grouped by source file.
-
-    Each bullet includes file and source_path for distill_batch.
-    """
-    try:
-        from .store import get_staging_inbox as store_get_inbox
-
-        payload = store_get_inbox(project=project, limit=limit)
-        if payload["total"] == 0:
-            return "Staging inbox is empty (all caught up)."
-        summary = staging_status_summary()
-        if summary.get("nag"):
-            payload["notice"] = summary["nag"]
-        return json.dumps(payload, indent=2, ensure_ascii=False)
-    except Exception as e:
-        return f"Error reading staging inbox: {e}"
-
-
-@mcp.tool()
-def distill_batch(items_json: str) -> str:
-    """Batch-process staging bullets into memory or discard them. Auto-syncs to all IDEs/CLIs.
-
-    Pass a JSON array of objects:
-    [{"bullet": "fact text", "kind": "note", "name": "stem", "project": "slug"},
-     {"bullet": "throwaway chatter", "discard": true}]
-    """
-    try:
-        from .store import distill_batch as store_distill_batch
-
-        parsed = json.loads(items_json) if isinstance(items_json, str) else items_json
-        if not isinstance(parsed, list):
-            return "Error: expected a JSON list of items"
-        result = store_distill_batch(parsed)
-        return json.dumps(result, indent=2, ensure_ascii=False)
-    except Exception as e:
-        return f"Error in distill_batch: {e}"
-
-
-@mcp.tool()
 def get_project_memories(project: str, max_tokens: int = 6000) -> str:
     """Return the project link plus in-tree `.agents/memory` markdown, bounded by an approximate token budget.
 
@@ -319,15 +265,6 @@ def list_projects() -> str:
 
 
 @mcp.tool()
-def inventory_projects() -> str:
-    """Inventory: compare scan.json roots to PROJECTS.md. Returns unknown and missing folders."""
-    try:
-        return json.dumps(inventory_report(), indent=2, ensure_ascii=False)
-    except Exception as e:
-        return f"Error running inventory: {e}"
-
-
-@mcp.tool()
 def register_project(
     slug: str,
     path: str,
@@ -351,20 +288,6 @@ def register_project(
         )
     except Exception as e:
         return f"Error registering project: {e}"
-
-
-@mcp.tool()
-def ignore_project(slug: str) -> str:
-    """Stop listing this folder as unknown in inventory (scan.json ignore_slugs)."""
-    from .store import host_sync_allowed, host_sync_refusal
-
-    if not host_sync_allowed():
-        return host_sync_refusal()
-    try:
-        ignore_slug(slug)
-        return f"Ignored slug '{slug}'"
-    except Exception as e:
-        return f"Error ignoring project: {e}"
 
 
 @mcp.tool()
@@ -406,97 +329,6 @@ def sync_local_agents_md(project_folder_path: str = "", project_slug: str = "") 
         return f"Error syncing: {e}"
 
 
-@mcp.tool()
-def get_related(memory_id: str, limit: int = 5) -> str:
-    """Follow explicit frontmatter relations (refs/supersedes/same_as) from a search hit id."""
-    try:
-        from .index import get_related as run_related
-        res = run_related(memory_id, limit=limit)
-        return json.dumps(res, indent=2)
-    except Exception as e:
-        return f"Error fetching related memories: {e}"
-
-
-@mcp.tool()
-def detect_import_sources(home_dir: str = "", extra_roots: list[str] | None = None) -> str:
-    """Read-only discovery of local AI memory/chat import sources.
-
-    Probes standard Cursor, Claude Code, Antigravity, VS Code/Copilot, Codex,
-    and ChatGPT-export locations using directory metadata only. Import files are
-    never opened or parsed and detection performs no writes. Returns a JSON list
-    with source, label, available, path, item_count, total_bytes,
-    estimated_chats, and sample_files. ``home_dir`` isolates probing to one
-    user tree; ``extra_roots`` adds ChatGPT export scan folders.
-    """
-    try:
-        from pathlib import Path
-
-        from .import_detect import detect_import_sources as run_detect
-
-        rows = run_detect(
-            home_dir=Path(home_dir).expanduser() if home_dir else None,
-            extra_roots=[Path(raw).expanduser() for raw in extra_roots or []],
-        )
-        return json.dumps(rows, indent=2, ensure_ascii=False)
-    except Exception as e:
-        return f"Error detecting import sources: {e}"
-
-
-@mcp.tool()
-def memory_zoom(
-    node_id: str = "root",
-    depth: int = 1,
-    query: str = "",
-    output_format: str = "json",
-) -> str:
-    """Read-only hierarchical zoom over local memory (root → domain → file → section/bullet).
-
-    Node ids: ``root``, ``domain:projects``, ``file:projects/x/facts.md``,
-    ``section:projects/x/facts.md#Heading``. ``query`` is a case-insensitive
-    substring/token filter. Returns structured JSON by default; pass
-    ``output_format='markdown'`` for a compact human-readable tree.
-    """
-    try:
-        from .tree import default_memory_root, render_markdown
-        from .tree import zoom as tree_zoom
-
-        result = tree_zoom(
-            default_memory_root(),
-            node_id,
-            depth=depth,
-            query=query,
-        )
-        if output_format == "json":
-            return json.dumps(result, indent=2, ensure_ascii=False)
-        if output_format == "markdown":
-            return render_markdown(result)
-        raise ValueError("output_format must be 'json' or 'markdown'")
-    except Exception as e:
-        return f"Error zooming memory tree: {e}"
-
-
-@mcp.tool()
-def omnisearch(
-    query: str,
-    planes: list[str] | None = None,
-    limit: int = 20,
-    project: str = "",
-    terms: list[str] | None = None,
-) -> str:
-    """``search_memory`` as JSON, for programs, with the outline of the memory.
-
-    ``planes``: any of "memory", "tree", "traces" (chats), "docs". ``terms`` as in
-    search_memory. Each hit has plane, id, title, snippet, score and ref.
-    """
-    try:
-        from .omnisearch import omnisearch as run_omnisearch
-
-        result = run_omnisearch(query, planes=planes or None, limit=limit, project=project, terms=terms or [])
-        return json.dumps(result, indent=2, ensure_ascii=False)
-    except Exception as e:
-        return f"Error running omnisearch: {e}"
-
-
 # Auto-trace all tool calls to ~/.agents/traces/ if agents-traces is installed
 try:
     from agents_traces import auto_trace_mcp
@@ -513,16 +345,6 @@ def main() -> int:
         pass
     try:
         maybe_run_startup_noise_pass()
-    except Exception:
-        pass
-    try:
-        # Boot only verifies freshness: an unconditional rebuild_index()
-        # re-reads the whole corpus before mcp.run() can answer
-        # "initialize" — on large stores that outlives client handshake
-        # timeouts. get_related already calls ensure_fresh_index()
-        # per query, so a stale index still self-heals on first use.
-        from .index import ensure_fresh_index
-        ensure_fresh_index()
     except Exception:
         pass
     rules_mod.refresh_instructions(mcp)

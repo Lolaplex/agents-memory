@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agents_memory import index, store
+from agents_memory import store
 
 
 class SearchScopeTests(unittest.TestCase):
@@ -40,13 +40,10 @@ class SearchScopeTests(unittest.TestCase):
             encoding="utf-8",
         )
         self.index_dir = self.user / ".index"
-        self.fts = self.index_dir / "fts.sqlite"
+        self.fts = self.index_dir / "search.sqlite"
         self.patches = [
             patch.object(store, "USER_MEMORY", self.user),
             patch.object(store, "PROJECTS_MD", self.projects_md),
-            patch.object(index, "USER_MEMORY", self.user),
-            patch.object(index, "INDEX_DIR", self.index_dir),
-            patch.object(index, "FTS_DB", self.fts),
         ]
         for p in self.patches:
             p.start()
@@ -95,7 +92,7 @@ class SearchScopeTests(unittest.TestCase):
         (self.user / "concepts" / "pkg.md").write_text(
             "# Pkg\n\n- package manager: pnpm\n", encoding="utf-8"
         )
-        index.rebuild_index(db_path=self.fts)
+        store.search_memory("fill the index")
         store.clear_memory_cache()
         hits = store.search_memory("prefer pnpm", limit=20)
         files = {h["file"] for h in hits}
@@ -133,13 +130,10 @@ class ProjectionDedupeTests(unittest.TestCase):
         self.projects_md = self.user / "PROJECTS.md"
         self.projects_md.write_text("# Projects\n", encoding="utf-8")
         self.index_dir = self.user / ".index"
-        self.fts = self.index_dir / "fts.sqlite"
+        self.fts = self.index_dir / "search.sqlite"
         self.patches = [
             patch.object(store, "USER_MEMORY", self.user),
             patch.object(store, "PROJECTS_MD", self.projects_md),
-            patch.object(index, "USER_MEMORY", self.user),
-            patch.object(index, "INDEX_DIR", self.index_dir),
-            patch.object(index, "FTS_DB", self.fts),
         ]
         for p in self.patches:
             p.start()
@@ -191,7 +185,7 @@ class ProjectionDedupeTests(unittest.TestCase):
         # Two-term query no single line carries: exact scan misses both
         # files, only the FTS lane can hit — the source must still win.
         self._pair("# Note\n\nalpha-wxy line one\nbeta-wxy line two\n")
-        index.rebuild_index(db_path=self.fts)
+        store.search_memory("fill the index")
         store.clear_memory_cache()
         hits = store.search_memory("alpha-wxy beta-wxy")
         canon_hits = [h for h in hits if "note.md" in str(h["file"])]
@@ -217,7 +211,7 @@ class ProjectionDedupeTests(unittest.TestCase):
             f"{self.MARKER}\n\n# Synced\n\ngamma-wxy one\ndelta-wxy two\n",
             encoding="utf-8",
         )
-        index.rebuild_index(db_path=self.fts)
+        store.search_memory("fill the index")
         store.clear_memory_cache()
         hits = store.search_memory("gamma-wxy delta-wxy")
         files = [str(h["file"]) for h in hits]
@@ -227,7 +221,7 @@ class ProjectionDedupeTests(unittest.TestCase):
         # Stale-index edge: the source doc still ranks in FTS but its file
         # is gone — the projection copy is the only live representation.
         self._pair("# Note\n\nalpha-wxy line one\nbeta-wxy line two\n")
-        index.rebuild_index(db_path=self.fts)
+        store.search_memory("fill the index")
         (self.user / "zzz" / "note.md").unlink()
         store.clear_memory_cache()
         hits = store.search_memory("alpha-wxy beta-wxy")

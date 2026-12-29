@@ -339,20 +339,6 @@ class MemoryStore:
         return self.ws.memory
 
     @property
-    def index_dir(self) -> Path:
-        # The index is a derived cache of the memory tree it scans, so it
-        # lives in the same plane: user-plane memory on split hosts keeps its
-        # index inside the private user plane — never in the workspace tree,
-        # which syncs/shares. Unsplit hosts and planeless shared turns keep
-        # the legacy <ws>/memory location and therefore build no user-plane
-        # index at all.
-        return self.memory / ".index"
-
-    @property
-    def fts_db(self) -> Path:
-        return self.index_dir / "fts.sqlite"
-
-    @property
     def orphans(self) -> Path:
         return self.memory / "orphans"
 
@@ -1028,7 +1014,6 @@ def _persist_memory_file(path: Path, content: str) -> MemoryReceipt:
     expected = _expected_persisted_text(content)
     _write(path, content)
     receipt = verify_memory_write(path, expected, file_id=file_id(path))
-    _index_upsert(path)
     return receipt
 
 
@@ -2843,34 +2828,6 @@ def _auto_sync(auto_sync: bool | None) -> bool:
     return bool(auto_sync)
 
 
-def _index_upsert(path: Path) -> None:
-    """Keep ``.index/fts.sqlite`` in step with a persisted memory file."""
-    try:
-        from . import index as _idx
-
-        _idx.upsert_document(path)
-    except Exception as exc:
-        print(
-            "agents-memory: FTS index update failed; next search will rebuild "
-            f"({type(exc).__name__}: {exc})",
-            file=sys.stderr,
-        )
-
-
-def _index_remove(doc_id: str) -> None:
-    """Drop a deleted file's row so get_related/FTS stop serving it."""
-    try:
-        from . import index as _idx
-
-        _idx.remove_document(doc_id)
-    except Exception as exc:
-        print(
-            "agents-memory: FTS index removal failed; next search will rebuild "
-            f"({type(exc).__name__}: {exc})",
-            file=sys.stderr,
-        )
-
-
 def _finish_store_write() -> None:
     """Rewrite IDE injection after store mutations."""
     try:
@@ -3415,7 +3372,6 @@ def delete_memory_file(file_id_or_path: str, auto_sync: bool | None = None) -> b
         _sources.invalidate_path(path)
     except Exception:
         pass
-    _index_remove(doc_id)
     clear_memory_cache()
     if auto_sync:
         _finish_store_write()

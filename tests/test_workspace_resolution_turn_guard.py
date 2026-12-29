@@ -144,14 +144,6 @@ class TurnGuardTests(unittest.TestCase):
             if agents_md.exists():
                 self.assertNotIn("evil", agents_md.read_text(encoding="utf-8", errors="ignore")[:0])
 
-    def test_ignore_project_refused_in_turn(self):
-        from agents_memory import mcp_server
-
-        env = clean_env(AGENTS_WORKSPACE="ws_turn")
-        with patch.dict(os.environ, env, clear=True):
-            result = mcp_server.ignore_project("evil")
-        self.assertIn("Refused", result)
-
     def test_sync_local_agents_md_refused_in_turn(self):
         from agents_memory import mcp_server
 

@@ -56,9 +56,12 @@ def _connect(path: Path | None) -> sqlite3.Connection:
     if path is None:
         conn = sqlite3.connect(":memory:")
     else:
-        from .index import ensure_index_dir
-
-        ensure_index_dir(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        ignore = path.with_name(".gitignore")
+        if not ignore.exists():
+            ignore.write_text("*\n", encoding="utf-8")
+        for old in path.parent.glob("fts.sqlite*"):  # the index of older versions
+            old.unlink(missing_ok=True)
         conn = sqlite3.connect(str(path), timeout=10.0)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
@@ -280,13 +283,23 @@ def _memory_files(plane: str) -> list[_File]:
     return out
 
 
+def _planes(ms: Any) -> list[tuple[Path, str]]:
+    """Every index lies in the plane it is made from, so nothing private gets into a shared folder."""
+    first = Path(store.USER_MEMORY) / ".index" / "search.sqlite"
+    planes = [(first, "workspace" if store._planeless_shared_workspace(ms) else "user")]
+    if ms.has_split_user_plane:
+        second = ms.workspace_memory / ".index" / "search.sqlite"
+        if second.resolve() != first.resolve():
+            planes.append((second, "workspace"))
+    return planes
+
+
 def _indexes(scope: str, token: str) -> list[tuple[Path | None, list[_File]]]:
     """The index of every plane this search may open, with the files it mirrors."""
-    from .index import _default_index_planes
     from .stores.registry import automatic_stores
 
     ms = store.memory_store()
-    planes = _default_index_planes()
+    planes = _planes(ms)
     out: list[tuple[Path | None, list[_File]]] = []
     for path, plane in planes:
         if len(planes) > 1 and not token and scope == {"user": "workspace", "workspace": "user"}.get(plane):
@@ -298,7 +311,7 @@ def _indexes(scope: str, token: str) -> list[tuple[Path | None, list[_File]]]:
                     files += [f for f in _folder(source.root, "traces", (".jsonl",)) if re.match(r"traces/\d{4}-\d\d-\d\d\.jsonl$", f.id)]
                 elif source.kind == "docs":
                     files += _folder(source.root, "docs", (".md", ".txt", ".pdf", ".docx", ".xlsx", ".pptx"))
-        out.append((path.with_name("search.sqlite"), files))
+        out.append((path, files))
     if store._planeless_shared_workspace(ms):
         # Registered projects must not end up in the files of a shared room.
         projects = [file for file in _memory_files("user") if file.project]
@@ -342,7 +355,7 @@ def _lookup(conn: sqlite3.Connection, question: str) -> list[list[sqlite3.Row]]:
     for table, shortest, star in (("words", 2, "*"), ("letters", 3, "")):
         stems = _stems(question, shortest)
         if stems:
-            wanted = [f'"{stem}"{star}' for stem in stems]
+            wanted = [f'"{stem}"{star if len(stem) > 3 else ""}' for stem in stems]
             if table == "letters":
                 # Both ends of a long word, for speicherlimit and Speicher-Limit.
                 wanted += [f'("{word[:6]}" AND "{word[-5:]}")' for word in re.findall(r"\w{11,}", question)[:12]]
@@ -354,12 +367,18 @@ def _lookup(conn: sqlite3.Connection, question: str) -> list[list[sqlite3.Row]]:
     return lanes
 
 
+def _whole(phrase: str) -> re.Pattern[str]:
+    """The phrase as whole words: ``hi`` is not in ``history``."""
+    return re.compile(rf"(?<!\w){re.escape(phrase)}(?!\w)")
+
+
 def _exact(conn: sqlite3.Connection, phrase: str) -> list[sqlite3.Row]:
     if len(phrase) >= 3:
         sql, value = "SELECT p.* FROM letters JOIN parts p ON p.id = letters.rowid WHERE letters MATCH ? LIMIT 400", '"' + phrase.replace('"', '""') + '"'
     else:
         sql, value = "SELECT * FROM parts WHERE instr(lower(text), ?) LIMIT 400", phrase
-    return conn.execute(sql, (value,)).fetchall()
+    whole = _whole(phrase)
+    return [row for row in conn.execute(sql, (value,)) if whole.search(f"{row['title']}\n{row['text']}".lower())]
 
 
 def _best_line(text: str, phrase: str, stems: list[str]) -> int:
@@ -524,7 +543,7 @@ def find(
 
 def _second_lines(order: list[str], best: dict[str, tuple[tuple[bool, float], sqlite3.Row]], more: list[sqlite3.Row], phrase: str) -> list[dict[str, Any]]:
     """Room left: one more line from files that contain the very words."""
-    out = []
+    out, whole = [], _whole(phrase)
     for key in order:
         first = best[key][1]
         if first["kind"] != "memory":
@@ -532,7 +551,7 @@ def _second_lines(order: list[str], best: dict[str, tuple[tuple[bool, float], sq
         shown = False
         for row in [first, *(row for row in more if row["file"] == first["file"] and row["id"] != first["id"])]:
             for at, line in enumerate(row["text"].split("\n")):
-                if phrase in line.lower():
+                if whole.search(line.lower()):
                     if row["id"] == first["id"] and not shown:
                         shown = True
                         continue

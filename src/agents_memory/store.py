@@ -437,16 +437,17 @@ _PINNED: ContextVar[_Pinned | None] = ContextVar("agents_memory_pinned_store", d
 
 
 @contextmanager
-def pinned_store() -> Iterator[MemoryStore]:
+def pinned_store(workspace: Workspace | None = None) -> Iterator[MemoryStore]:
     """Resolve workspace, person and project folders once for one operation.
 
     Each lookup reads several config files. A search asks thousands of times.
+    With ``workspace`` the operation runs there instead of in the ambient one.
     """
     held = _PINNED.get()
-    if held is not None:
+    if held is not None and workspace is None:
         yield held.store
         return
-    ms = memory_store()
+    ms = memory_store(workspace)
     token = _PINNED.set(_Pinned(ms))
     try:
         yield ms

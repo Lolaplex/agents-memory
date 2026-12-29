@@ -171,8 +171,22 @@ def omnisearch(
     limit: int = 20,
     project: str = "",
     terms: Iterable[str] = (),
+    workspace: Any = None,
 ) -> dict[str, Any]:
-    """Memory, chats and documents from one index, and the outline of memory."""
+    """Memory, chats and documents from one index, and the outline of memory.
+
+    ``workspace`` searches there, else in the ambient workspace. Without a
+    ``project`` all registered ones are searched, except in a shared workspace.
+    """
+    from .store import pinned_store, projects_for_agent
+
+    with pinned_store(workspace):
+        return _omnisearch(query, planes=planes, limit=limit, project=projects_for_agent(project), terms=terms)
+
+
+def _omnisearch(
+    query: str, *, planes: list[str] | None, limit: int, project: str, terms: Iterable[str]
+) -> dict[str, Any]:
     from .find import available
     from .tree import default_memory_root
 

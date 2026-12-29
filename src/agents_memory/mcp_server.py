@@ -491,7 +491,7 @@ def omnisearch(
     try:
         from .omnisearch import omnisearch as run_omnisearch
 
-        result = run_omnisearch(query, planes=planes or None, limit=limit, project=projects_for_agent(project), terms=terms or [])
+        result = run_omnisearch(query, planes=planes or None, limit=limit, project=project, terms=terms or [])
         return json.dumps(result, indent=2, ensure_ascii=False)
     except Exception as e:
         return f"Error running omnisearch: {e}"

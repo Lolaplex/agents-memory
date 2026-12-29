@@ -2,7 +2,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 _SRC = str(Path(__file__).resolve().parent.parent / "src")
 if _SRC not in sys.path:
@@ -563,50 +563,6 @@ class RegisterBootstrapTests(unittest.TestCase):
             self.assertEqual(res["promoted"], 0)
             self.assertEqual(res["rounds"], 1)
             self.assertEqual(res["remaining_staging_count"], 1)
-
-    def test_baton_and_chronicle(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        user = root / "user"
-        user.mkdir()
-        with patch.object(store, "USER_MEMORY", user), patch.object(
-            store, "sync_injection", lambda **k: ([], [])
-        ):
-            self.assertEqual(store.get_baton(), "")
-            saved = store.set_baton("Current focus: release v1.0.2")
-            self.assertTrue(Path(saved).exists())
-            self.assertEqual(store.get_baton(), "Current focus: release v1.0.2")
-
-            cpath = store.append_chronicle("Finished release prep")
-            self.assertTrue(Path(cpath).exists())
-            self.assertIn("Finished release prep", Path(cpath).read_text(encoding="utf-8"))
-
-    def test_session_snap_and_grep(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        user = root / "user"
-        user.mkdir()
-        mock_traces = MagicMock()
-        mock_view = MagicMock()
-        mock_view.session_snap = MagicMock(return_value="Setup FastAPI backend")
-        mock_view.session_grep = MagicMock(return_value="Setup FastAPI backend")
-        mock_traces.session_view = mock_view
-
-        with patch.object(store, "USER_MEMORY", user), patch.dict(
-            sys.modules,
-            {
-                "agents_traces": mock_traces,
-                "agents_traces.session_view": mock_view,
-            },
-        ):
-            snap = store.session_snap(limit=10)
-            self.assertIn("Setup FastAPI backend", snap)
-            self.assertNotIn("<user_query>", snap)
-
-            grep_res = store.session_grep("FastAPI")
-            self.assertIn("Setup FastAPI backend", grep_res)
 
     def test_intuitive_add_memory_kinds(self):
         tmp = tempfile.TemporaryDirectory()

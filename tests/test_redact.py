@@ -19,7 +19,6 @@ if _SRC not in sys.path:
 
 from agents_memory import mcp_server, rules, store
 from agents_memory.ingest_common import scrub, write_staging
-from agents_memory.receipt import RECEIPT_FIELDS
 from agents_memory.redact import (
     MAX_EXTRA_CHUNK,
     MAX_EXTRA_MATCH,
@@ -383,7 +382,6 @@ class _Vault(unittest.TestCase):
             patch.object(store, "ORPHANS", self.user / "orphans"),
             patch.object(store, "AGENTS_RULES", self.rules_dir),
             patch.object(store, "USER_MD", self.user / "USER.md"),
-            patch.object(store, "CHRONICLE_DIR", self.user / "events" / "chronicle"),
             patch.object(store, "HOST_PATHS_JSON", self.user / "host_paths.json"),
             patch.object(store, "sync_injection", lambda **_k: ([], [])),
             patch.object(store, "_finish_store_write", lambda: None),
@@ -424,7 +422,10 @@ class RedactStorageTests(_Vault):
         self.assertNotIn("exampleKeyMat", stored)
         self.assertIn(REDACTED, stored)
         self.assertGreaterEqual(receipt.secrets_redacted, 1)
-        self.assertEqual(tuple(receipt.as_dict()), RECEIPT_FIELDS)
+        self.assertEqual(
+            tuple(receipt.as_dict()),
+            ("schema", "id", "path", "sha256", "bytes", "written_at", "verified"),
+        )
         self.assertEqual(receipt.sha256, hashlib.sha256(path.read_bytes()).hexdigest())
         self.assertNotEqual(receipt.sha256, hashlib.sha256(body.encode("utf-8")).hexdigest())
         self.assert_tree_clean(ASSIGN, "exampleKeyMat")
@@ -464,20 +465,12 @@ class RedactStorageTests(_Vault):
         self.assertIn("sk-implementation", stored)
 
     def test_distill_staging_rules_chronicle_and_projects(self) -> None:
-        from agents_memory.ingest_common import append_staging_bullets
-
         write_staging("demo-source", "Demo", [f"captured {SLACK} from a chat"])
         staged = (self.user / "staging" / "ingest" / "demo-source" / "captured.md").read_text(
             encoding="utf-8"
         )
         self.assertNotIn(SLACK, staged)
         self.assertIn(REDACTED, staged)
-        append_staging_bullets("demo-source", "Demo", [f"later API_KEY={ASSIGN}"])
-        staged = (self.user / "staging" / "ingest" / "demo-source" / "captured.md").read_text(
-            encoding="utf-8"
-        )
-        self.assertNotIn(ASSIGN, staged)
-
         store.distill_batch(
             [
                 {
@@ -513,15 +506,6 @@ class RedactStorageTests(_Vault):
         self.assertNotIn(GITHUB, proposed)
         proposal_file = (self.user / "staging" / "rule-proposals.md").read_text(encoding="utf-8")
         self.assertNotIn(GITHUB, proposal_file)
-
-        store.append_chronicle(f"shipped build {STRIPE}", project="")
-        chronicle = list((self.user / "events" / "chronicle").rglob("*.md"))
-        self.assertTrue(chronicle)
-        self.assertNotIn(STRIPE, chronicle[0].read_text(encoding="utf-8"))
-
-        store.set_baton(f"baton carries {HF}")
-        baton = (self.user / "rituals" / "baton.md").read_text(encoding="utf-8")
-        self.assertNotIn(HF, baton)
 
         store.write_projects(
             [

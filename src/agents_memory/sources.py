@@ -24,21 +24,10 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import NamedTuple
 
 _TTL_ENV = "AGENTS_MEMORY_CORPUS_TTL"
 _DEFAULT_TTL = 2.0
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
-
-
-class IndexSource(NamedTuple):
-    """One markdown source for derived indexes — tuple-compatible with the
-    legacy ``(doc_id, path, project)`` rows, plus the walk-captured mtime."""
-
-    doc_id: str
-    path: Path
-    project: str
-    mtime_ns: int = 0
 
 
 @dataclass(frozen=True)
@@ -284,34 +273,6 @@ def corpus_snapshot(force: bool = False) -> CorpusSnapshot:
     _dirs_fp = _dirs_fingerprint(list(_snapshot.roots))
     _dirty = False
     return _snapshot
-
-
-def iter_index_sources(plane: str = "all") -> list[IndexSource]:
-    """Snapshot-backed ``index.iter_index_sources``: ``(doc_id, path, project,
-    mtime_ns)`` rows, skipping ``.index``/``export``/``mirror`` dirs.
-
-    ``plane`` selects the slice exactly like the legacy implementation:
-    ``user`` = user+project rows, ``workspace`` = workspace rows, ``all`` =
-    workspace+user+project with workspace last (deduped by doc_id).
-    """
-    snap = corpus_snapshot()
-    entries = snap.entries
-    if plane == "user":
-        wanted = [e for e in entries if e.plane in ("user", "project")]
-    elif plane == "workspace":
-        wanted = [e for e in entries if e.plane == "workspace"]
-    else:
-        user_rows = [e for e in entries if e.plane in ("user", "project")]
-        seen = {e.doc_id for e in user_rows}
-        wanted = user_rows + [
-            e for e in entries if e.plane == "workspace" and e.doc_id not in seen
-        ]
-    out: list[IndexSource] = []
-    for e in wanted:
-        if any(part in (".index", "export", "mirror") for part in e.parts):
-            continue
-        out.append(IndexSource(e.doc_id, e.path, e.project, e.mtime_ns))
-    return out
 
 
 def memory_files_for(plane: str, slug: str = "") -> list[Path]:

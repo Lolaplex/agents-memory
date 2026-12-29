@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 RECEIPT_SCHEMA = "agents_memory.write_receipt.v1"
-RECEIPT_FIELDS = ("schema", "id", "path", "sha256", "bytes", "written_at", "verified")
 
 
 class MemoryWriteVerificationError(Exception):

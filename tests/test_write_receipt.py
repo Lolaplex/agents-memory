@@ -17,7 +17,6 @@ if _SRC not in sys.path:
 
 from agents_memory import mcp_server, store
 from agents_memory.receipt import (
-    RECEIPT_FIELDS,
     RECEIPT_SCHEMA,
     MemoryReceipt,
     MemoryWriteVerificationError,
@@ -76,7 +75,10 @@ class _VaultCase(unittest.TestCase):
         self.assertEqual(receipt.written_at, "2026-11-05T17:22:00Z")
         self.assertIs(receipt.verified, True)
         payload = receipt.as_dict()
-        self.assertEqual(tuple(payload), RECEIPT_FIELDS)
+        self.assertEqual(
+            tuple(payload),
+            ("schema", "id", "path", "sha256", "bytes", "written_at", "verified"),
+        )
         self.assertEqual(payload["schema"], RECEIPT_SCHEMA)
         self.assertEqual(payload["sha256"], receipt.sha256)
         self.assertEqual(payload["bytes"], len(raw))

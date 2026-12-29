@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from agents_memory import store
-from agents_memory.ingest_common import append_staging_bullets
+from agents_memory.ingest_common import write_staging
 
 
 class RejectedValueGateTests(unittest.TestCase):
@@ -141,7 +141,7 @@ class RejectedValueGateTests(unittest.TestCase):
     def test_ingest_staging_extraction_fails_loudly(self) -> None:
         self.seed_user_rejection()
         with self.assertRaises(ValueError) as ctx:
-            append_staging_bullets("chat-test", "Chat Test", ["Use cloud vector DBs."], force=False)
+            write_staging("chat-test", "Chat Test", ["Use cloud vector DBs."], force=False)
         self.assertIn("rejected memory", str(ctx.exception))
 
 

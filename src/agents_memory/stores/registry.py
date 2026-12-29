@@ -286,13 +286,6 @@ def list_stores(*, include_automatic: bool = True) -> list[Store | dict[str, Any
     return stores
 
 
-def get_store(name: str) -> Store | dict[str, Any] | None:
-    for s in list_stores():
-        if (getattr(s, "name", None) or s.get("name")) == name:
-            return s
-    return None
-
-
 def adapter_plane(store: Store | dict[str, Any]) -> str:
     if isinstance(store, dict):
         return str(store.get("plane") or "")

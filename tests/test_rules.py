@@ -413,7 +413,6 @@ class GeneratorTests(RulesStoreCase):
         body = store.always_on_body()
         self.assertTrue(body.startswith(block + "\n\n# Profile"))
         self.assertIn(block, store.agent_rule_text())
-        self.assertIn(block, store.gemini_agents_text())
 
     def test_project_injection_uses_overlay_render(self) -> None:
         demo = store.projects_by_slug()["demo"]

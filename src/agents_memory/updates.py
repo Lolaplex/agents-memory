@@ -1,7 +1,6 @@
 """Lightweight, non-blocking PyPI update check for CLI / MCP entrypoints."""
 from __future__ import annotations
 
-import functools
 import json
 import os
 import sys
@@ -151,25 +150,3 @@ def mcp_update_notice(
     if not latest:
         return ""
     return format_notice(package_name, current_version, latest)
-
-
-def attach_mcp_update_notice(mcp: object, package_name: str, current_version: str) -> None:
-    """Wrap future ``add_tool`` registrations so the first str result may get a notice.
-
-    Call once right after ``FastMCP(...)`` and before ``@mcp.tool()`` decorators.
-    """
-    original = mcp.add_tool  # type: ignore[attr-defined]
-
-    def add_tool(fn, *args, **kwargs):  # type: ignore[no-untyped-def]
-        @functools.wraps(fn)
-        def wrapped(*a, **kw):
-            result = fn(*a, **kw)
-            if isinstance(result, str):
-                notice = mcp_update_notice(package_name, current_version)
-                if notice and not result.startswith(notice):
-                    return f"{notice}\n\n{result}"
-            return result
-
-        return original(wrapped, *args, **kwargs)
-
-    mcp.add_tool = add_tool  # type: ignore[method-assign]

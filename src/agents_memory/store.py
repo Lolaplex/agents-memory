@@ -259,7 +259,6 @@ EXAMPLES = (
     else PACKAGE_DIR / "bundled" / "examples"
 )
 CLONE_LEAK_DIRS = (ROOT / "memory", ROOT / "examples")
-LEGACY_MEMORY = ROOT / "memory"
 
 
 class MemoryStore:
@@ -600,18 +599,7 @@ NOTE_CLASSES = (
 REVISE_IN_PLACE_KINDS = frozenset(
     {"research", "implemented", "decision", "decisions", "adr"}
 )
-APPEND_INBOX_KINDS = frozenset({"staging", "captured", "scratch"})
-PROJECT_MEMORY_TOP = (
-    "staging",
-    "research",
-    "plans",
-    "tasks",
-    "roadmap",
-    "waves",
-    "decisions",
-)
 SEQ_RE = re.compile(r"^(\d{2,4})(?:-|$)")
-POINTER_MARK = "<!-- agents-memory-sync-pointer -->"
 STAGING_HEADER = (
     "# Staging\n\n"
     "Not memory. Distill each bullet into a typed file "
@@ -1473,111 +1461,8 @@ def _read_scan_roots() -> list[str]:
     return [str(Path(r).expanduser()) for r in (load_scan().get("roots") or [])]
 
 
-def mcp_entry() -> dict[str, Any]:
-    entry: dict[str, Any] = {
-        "command": sys.executable,
-        "args": ["-m", "agents_memory.mcp_server"],
-    }
-    src_dir = ROOT / "src"
-    if src_dir.is_dir():
-        entry["env"] = {"PYTHONPATH": str(src_dir.resolve())}
-    return entry
-
-
-def claude_desktop_config_path() -> Path:
-    if os.name == "nt":
-        appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-        return Path(appdata) / "Claude" / "claude_desktop_config.json"
-    if sys.platform == "darwin":
-        return (
-            Path.home()
-            / "Library"
-            / "Application Support"
-            / "Claude"
-            / "claude_desktop_config.json"
-        )
-    return Path.home() / ".config" / "Claude" / "claude_desktop_config.json"
-
-
-def known_host_mcp_paths() -> list[Path]:
-    """All known agent and IDE MCP configuration file paths across operating systems."""
-    home = Path.home()
-    paths: list[Path] = [
-        # Cursor
-        home / ".cursor" / "mcp.json",
-        # Claude Code CLI
-        home / ".claude.json",
-        home / ".claude" / "mcp.json",
-        home / ".claude" / "settings.json",
-        # Claude Desktop
-        claude_desktop_config_path(),
-        # Windsurf
-        home / ".codeium" / "windsurf" / "mcp_config.json",
-        # Antigravity / Gemini CLI
-        home / ".gemini" / "antigravity-ide" / "mcp_config.json",
-        home / ".gemini" / "config" / "mcp_config.json",
-        home / ".gemini" / "config" / "mcp.json",
-        # OpenAI / Codex
-        home / ".codex" / "mcp.json",
-        home / ".codex" / "config.json",
-        home / ".openai" / "mcp.json",
-    ]
-
-    # Roo Code & Cline (VS Code, VS Code Insiders, VSCodium)
-    vscode_roots: list[Path] = []
-    if os.name == "nt":
-        appdata = os.environ.get("APPDATA") or str(home / "AppData" / "Roaming")
-        vscode_roots.extend(
-            [
-                Path(appdata) / "Code" / "User",
-                Path(appdata) / "Code - Insiders" / "User",
-                Path(appdata) / "VSCodium" / "User",
-            ]
-        )
-    elif sys.platform == "darwin":
-        vscode_roots.extend(
-            [
-                home / "Library" / "Application Support" / "Code" / "User",
-                home / "Library" / "Application Support" / "Code - Insiders" / "User",
-                home / "Library" / "Application Support" / "VSCodium" / "User",
-            ]
-        )
-    else:
-        vscode_roots.extend(
-            [
-                home / ".config" / "Code" / "User",
-                home / ".config" / "Code - Insiders" / "User",
-                home / ".config" / "VSCodium" / "User",
-            ]
-        )
-
-    for vroot in vscode_roots:
-        paths.extend(
-            [
-                vroot
-                / "globalStorage"
-                / "rooveterinaryinc.roo-cline"
-                / "settings"
-                / "cline_mcp_settings.json",
-                vroot
-                / "globalStorage"
-                / "saoudrizwan.claude-dev"
-                / "settings"
-                / "cline_mcp_settings.json",
-                vroot
-                / "globalStorage"
-                / "claude-dev"
-                / "settings"
-                / "cline_mcp_settings.json",
-            ]
-        )
-
-    return paths
-
-
 def user_profile_looks_blank() -> bool:
     return bool(re.search(r"^- Name:\s*$", _read(_attr("USER_MD")), re.MULTILINE))
-
 
 
 def merge_agent_mcp() -> str:
@@ -2181,10 +2066,6 @@ def agent_rule_text() -> str:
     )
 
 
-def gemini_agents_text() -> str:
-    return splice_memory_inject("", always_on_body())
-
-
 def project_agents_text(p: Project) -> str:
     from .rules import render_rules
 
@@ -2270,21 +2151,6 @@ def _is_foreign_instruction_file(path: Path) -> bool:
     if _is_git_symlink_stub(path):
         return False
     return has_text_outside_memory_block(_read(path))
-
-
-def _ensure_claude_pointer(path: Path) -> None:
-    text = _read(path)
-    if POINTER_MARK in text:
-        return
-    extra = (
-        f"\n\n{POINTER_MARK}\n"
-        "Also read `AGENTS.md` in this folder (bound to `~/.agents/AGENTS.md`) "
-        "for user memory.\n"
-    )
-    path.write_text(
-        text.rstrip() + extra + ("\n" if not extra.endswith("\n") else ""),
-        encoding="utf-8",
-    )
 
 
 def _bound_to(link: Path, target: Path) -> bool:
@@ -2577,7 +2443,7 @@ def _frontmatter_fence(lines: list[str]) -> int:
     return -1
 
 
-def _with_created_frontmatter_provenance(content: str, provenance: str = "agent") -> str:
+def _with_created_frontmatter_provenance(content: str) -> str:
     """Add provenance to a newly created fenced file when absent."""
     lines = content.splitlines()
     closing = _frontmatter_fence(lines)
@@ -2586,7 +2452,7 @@ def _with_created_frontmatter_provenance(content: str, provenance: str = "agent"
     for line in lines[1:closing]:
         if re.match(r"^\s*provenance\s*:", line):
             return content
-    lines.insert(closing, f"provenance: {provenance}")
+    lines.insert(closing, "provenance: agent")
     return "\n".join(lines) + ("\n" if content.endswith("\n") else "")
 
 
@@ -2734,14 +2600,6 @@ def iter_user_memory_files() -> list[Path]:
     return sources.memory_files_for("user")
 
 
-def iter_workspace_memory_files() -> list[Path]:
-    """Markdown strictly under ``<ws>/memory`` — empty when unsplit solo (the
-    workspace memory IS the user memory on unmigrated hosts)."""
-    from . import sources
-
-    return sources.memory_files_for("workspace")
-
-
 _SEARCH_SCOPES = frozenset({"", "workspace", "user", "project", "all"})
 
 
@@ -2753,32 +2611,6 @@ def iter_project_memory_files(slug: str = "") -> list[Path]:
     from . import sources
 
     return sources.memory_files_for("project", slug)
-
-
-def iter_memory_files(project: str = "") -> list[Path]:
-    """Search file set: scoped project trees first, then user store.
-
-    Empty project → user store only. `*` → every registered clone + user.
-    A slug → that clone + user. `iter_project_memory_files()` with no slug
-    still lists every clone (check/inventory).
-    """
-    seen: set[str] = set()
-    out: list[Path] = []
-    token = resolve_search_project(project)
-    if token == SEARCH_ALL:
-        chunks = iter_project_memory_files("")
-    elif token:
-        chunks = iter_project_memory_files(token)
-    else:
-        chunks = []
-    chunks.extend(iter_user_memory_files())
-    for path in chunks:
-        key = os.path.normcase(os.path.abspath(path))
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(path)
-    return out
 
 
 def clear_memory_cache() -> None:
@@ -4070,11 +3902,6 @@ def maybe_run_startup_noise_pass() -> dict[str, Any] | None:
         return None
 
 
-# ----------------------------------------------------------------------
-# Wave 002 — Temporal Layer (baton rituals, chronicle, session tools)
-# ----------------------------------------------------------------------
-
-
 def find_project(slug_or_path: str = "", cwd: str = "") -> Project | None:
     projects = parse_projects()
     if not projects:
@@ -4098,138 +3925,3 @@ def find_project(slug_or_path: str = "", cwd: str = "") -> Project | None:
         except (ValueError, OSError):
             pass
     return None
-
-
-def get_baton(project: str = "", cwd: str = "") -> str:
-    p = find_project(project, cwd)
-    if p:
-        baton_path = p.memory_dir / "rituals" / "baton.md"
-    else:
-        baton_path = _attr("USER_MEMORY") / "rituals" / "baton.md"
-    return _read(baton_path).strip()
-
-
-def set_baton(text: str, project: str = "", cwd: str = "") -> str:
-    from .redact import redact_secrets
-
-    text = redact_secrets(text.strip()).text
-    p = find_project(project, cwd)
-    if p:
-        baton_path = p.memory_dir / "rituals" / "baton.md"
-    else:
-        baton_path = _attr("USER_MEMORY") / "rituals" / "baton.md"
-    with _memory_write_lock(baton_path):
-        _persist_memory_file(baton_path, text)
-    if _auto_sync(None):
-        sync_injection()
-    return str(baton_path)
-
-
-def append_chronicle(
-    beat: str,
-    project: str = "",
-    emoji: str = "📝",
-    refs: list[str] | None = None,
-) -> str:
-    from .redact import redact_secrets
-
-    beat = redact_secrets(beat.strip()).text
-    if refs:
-        refs = [redact_secrets(str(item)).text for item in refs]
-    if not beat:
-        raise ValueError("Chronicle beat cannot be empty")
-    from datetime import datetime, timezone
-
-    now = datetime.now(timezone.utc)
-    ts = now.strftime("%Y-%m-%d %H:%M:%S UTC")
-    date_stamp = now.strftime("%Y-%m-%d")
-
-    slug = project.strip() if project.strip() else date_stamp
-    file_path = _attr("CHRONICLE_DIR") / f"{slug}.md"
-
-    line = f"- {emoji} [{ts}] {beat}"
-    if refs:
-        refs_json = json.dumps(refs)
-        line += f"\n  refs: {refs_json}"
-
-    with _memory_write_lock(file_path):
-        existing = _read(file_path)
-        if not existing:
-            header = f"# Chronicle — {slug}\n\n"
-            content = header + line + "\n"
-        else:
-            content = existing.rstrip() + "\n" + line + "\n"
-
-        _persist_memory_file(file_path, content)
-    sync_injection()
-    return str(file_path)
-
-
-def session_snap(limit: int = 20, project: str = "", cwd: str = "") -> str:
-    limit = max(1, limit)
-    baton = get_baton(project=project, cwd=cwd)
-    p = find_project(project, cwd)
-    proj_name = p.slug if p else (project or "global")
-
-    parts = []
-    if baton:
-        parts.append(
-            f"=== BATON RITUAL ({proj_name}) ===\n{baton}\n==================================="
-        )
-    try:
-        from agents_traces.session_view import session_snap as traces_snap
-        parts.append(traces_snap(limit=limit))
-    except ImportError:
-        parts.append(
-            "No session user lines in traces (agents-traces not installed). "
-            "Conversation ingest is python -m agents_traces ingest."
-        )
-    return "\n\n".join(parts)
-
-
-def session_grep(pattern: str, since: str = "", project: str = "") -> str:
-    try:
-        from agents_traces.session_view import session_grep as traces_grep
-        return traces_grep(pattern=pattern, since=since)
-    except ImportError:
-        return "Error: agents-traces is required for session_grep. Conversation logs live there."
-
-
-def session_tail(session_id: str = "", limit: int = 10) -> str:
-    try:
-        from agents_traces.session_view import session_tail as traces_tail
-        return traces_tail(session_id=session_id, limit=limit)
-    except ImportError:
-        return "Error: agents-traces is required for session_tail. Conversation logs live there."
-
-
-def check_memory_freshness() -> dict[str, Any]:
-    """Check freshness across staging inbox, project batons, and index cache.
-    Returns nag warnings for stale baton (>24h), staging accumulation (>20 bullets), and index status.
-    """
-    nags: list[str] = []
-    inbox = get_staging_inbox()
-    if inbox["total"] > 20:
-        nags.append(
-            f"Staging inbox has {inbox['total']} unprocessed bullets (recommend running distill / memory-distill)."
-        )
-
-    # Check batons
-    now = time.time()
-    for proj in parse_projects():
-        baton_file = proj.memory_dir / "rituals" / "baton.md"
-        if baton_file.exists():
-            try:
-                age_hours = (now - baton_file.stat().st_mtime) / 3600.0
-                if age_hours > 24.0:
-                    nags.append(
-                        f"Project '{proj.slug}' baton is stale ({round(age_hours, 1)}h since last update)."
-                    )
-            except OSError:
-                pass
-
-    return {
-        "status": "warning" if nags else "ok",
-        "staging_count": inbox["total"],
-        "nags": nags,
-    }

@@ -10,7 +10,6 @@ from typing import Any
 
 from . import store as _store
 from .store import (
-    _append_bullet,
     _memory_write_lock,
     _read,
     _refuse_rejected_value,
@@ -113,9 +112,6 @@ DURABLE_RULE_KEYWORDS = (
     "datenschutz",
     "privacy",
 )
-
-HOW_TO = CHATTER_RE
-
 
 ARTIFACT_DOC_RE = re.compile(
     r"@\s*(?:walkthrough|implementation_plan|task|plan|scratch)\.(?:md|json)\b",
@@ -303,23 +299,6 @@ def write_staging(
             if line.strip():
                 _refuse_rejected_value(line, path, force=force)
         _store._persist_memory_file(path, body)
-    return path
-
-
-def append_staging_bullets(
-    source_id: str, label: str, lines: list[str], *, force: bool = False
-) -> Path:
-    path = staging_path(source_id)
-    if not path.exists():
-        return write_staging(source_id, label, lines, force=force)
-    from .redact import redact_secrets
-
-    for line in lines:
-        cleaned = redact_secrets(line.strip()).text
-        if cleaned:
-            with _memory_write_lock(path):
-                _refuse_rejected_value(cleaned, path, force=force)
-                _append_bullet(path, cleaned)
     return path
 
 

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Removed
+- Functions without a caller: baton, chronicle and session helpers from an earlier design, a second store search, old paths of other programs and an unused update notice.
 - One index, one search. The second index (`fts.sqlite`, `index.py`), the memory tree (`zoom`), the local viewer (`serve`, `web`), `related`, `rebuild-index` and the retrieval bench are gone. An old index is deleted at the next search.
 - Nine MCP tools that nobody called: `auto_distill`, `get_staging_inbox`, `distill_batch`, `inventory_projects`, `ignore_project`, `get_related`, `detect_import_sources`, `memory_zoom`, `omnisearch`. The commands `distill`, `inventory` and `ingest detect` do their work.
 

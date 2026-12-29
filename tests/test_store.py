@@ -265,7 +265,7 @@ class AddMemoryTests(unittest.TestCase):
         self.assertTrue((self.user / "concepts" / "kept.md").exists())
         self.assertIn("keep me", (self.user / "concepts" / "kept.md").read_text(encoding="utf-8"))
 
-    def test_search_memory_caching(self):
+    def test_search_memory_twice(self):
         store.clear_memory_cache()
         doc = self.user / "concepts" / "cached-doc.md"
         doc.parent.mkdir(parents=True, exist_ok=True)
@@ -273,8 +273,6 @@ class AddMemoryTests(unittest.TestCase):
 
         hits1 = store.search_memory("search_term_unique_123")
         self.assertEqual(len(hits1), 1)
-
-        self.assertIn(str(doc.resolve()), store._MEMORY_FILE_CACHE)
 
         hits2 = store.search_memory("search_term_unique_123")
         self.assertEqual(len(hits2), 1)

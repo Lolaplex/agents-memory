@@ -1,8 +1,6 @@
 """Unified cross-plane omnisearch over memory, tree, traces, and docs."""
 from __future__ import annotations
 
-import json
-import os
 import re
 from collections.abc import Iterable
 from pathlib import Path
@@ -10,8 +8,6 @@ from typing import Any
 
 PLANES = ("memory", "tree", "traces", "docs")
 _RRF_K = 60.0
-_MAX_TRACE_FILES = 90
-_MAX_TRACE_LINES = 20_000
 _SNIPPET_LIMIT = 240
 
 
@@ -25,16 +21,6 @@ def _clip(text: Any, limit: int = _SNIPPET_LIMIT) -> str:
     if len(clean) <= limit:
         return clean
     return clean[: max(0, limit - 1)].rstrip() + "…"
-
-
-def _term_score(text: str, query: str) -> float:
-    needle = query.casefold().strip()
-    if not needle:
-        return 0.0
-    haystack = text.casefold()
-    score = 10.0 if needle in haystack else 0.0
-    score += sum(1.0 for term in _tokens(query) if term in haystack)
-    return score
 
 
 def _normalize_planes(planes: Iterable[str] | str | None) -> list[str]:
@@ -62,30 +48,19 @@ def _normalize_planes(planes: Iterable[str] | str | None) -> list[str]:
     return out
 
 
-def _memory_lane(query: str, *, limit: int, project: str) -> list[dict[str, Any]]:
-    from .store import search_memory
+def _found(query: str, *, planes: list[str], terms: Iterable[str], limit: int, project: str) -> list[dict[str, Any]]:
+    from .find import find
 
-    rows = search_memory(
-        query,
-        project=project,
-        limit=max(1, limit),
-        include_stores=False,
-    )
-    hits: list[dict[str, Any]] = []
-    for row in rows:
-        file_id = str(row.get("file") or "")
-        line = int(row.get("line") or 0)
-        ident = str(row.get("id") or file_id)
-        stem = Path(file_id).stem.replace("-", " ").replace("_", " ") if file_id else ""
-        title = str(row.get("title") or stem or "memory")
-        ref = f"{file_id}:{line}" if file_id and line else ident
+    hits = []
+    for row in find(query, terms=terms, project=project, kinds=planes, limit=limit):
+        plane = "memory" if row["source"] == "memory" else row["source"]
         hits.append({
-            "plane": "memory",
-            "id": ident,
-            "title": title,
-            "snippet": _clip(row.get("snippet") or row.get("text") or ""),
-            "score": 0.0,
-            "ref": ref,
+            "plane": plane,
+            "id": row["id"],
+            "title": row["title"],
+            "snippet": _clip(row["snippet"]),
+            "score": row["score"],
+            "ref": f"{row['file']}:{row['line']}" if plane == "memory" else row["read_ref"],
         })
     return hits
 
@@ -154,191 +129,6 @@ def _tree_lane(query: str, *, limit: int) -> list[dict[str, Any]]:
     return hits
 
 
-def _content_text(value: Any) -> str:
-    if isinstance(value, str):
-        return value
-    if isinstance(value, list):
-        parts = []
-        for item in value:
-            if isinstance(item, dict):
-                parts.append(str(item.get("text") or item.get("content") or ""))
-            else:
-                parts.append(str(item))
-        return " ".join(part for part in parts if part)
-    return ""
-
-
-def _trace_text(event: Any, raw: str) -> str:
-    if not isinstance(event, dict):
-        return raw.strip()
-    meta = event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
-    for value in (
-        meta.get("content"),
-        event.get("content"),
-        event.get("text"),
-        event.get("message"),
-    ):
-        text = _content_text(value)
-        if text:
-            return text
-    return raw.strip()
-
-
-def _traces_lane(query: str, *, limit: int, root: Path) -> list[dict[str, Any]]:
-    scored: list[tuple[float, int, int, dict[str, Any]]] = []
-    scanned = 0
-    files = sorted(
-        root.glob("*.jsonl"), key=lambda path: path.name, reverse=True
-    )[:_MAX_TRACE_FILES]
-    for file_pos, path in enumerate(files):
-        try:
-            fh = path.open("r", encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        with fh:
-            for line_no, raw in enumerate(fh, 1):
-                scanned += 1
-                if scanned > _MAX_TRACE_LINES:
-                    break
-                line = raw.strip()
-                if not line:
-                    continue
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    event = None
-                text = _trace_text(event, line)
-                score = _term_score(line if event is not None else text, query)
-                if score <= 0 and event is not None:
-                    score = _term_score(text, query)
-                if score <= 0:
-                    continue
-                session = ""
-                event_id = ""
-                ts = ""
-                if isinstance(event, dict):
-                    session = str(event.get("session") or "")
-                    event_id = str(event.get("event_id") or "")
-                    ts = str(event.get("ts") or "")
-                identity = event_id or f"{path.name}:{line_no}"
-                if session:
-                    ident = f"trace:{session}:{identity}"
-                elif event_id:
-                    ident = f"trace:{identity}"
-                else:
-                    ident = f"trace:{path.name}:{line_no}"
-                title_bits = [bit for bit in (session, event_id or ts or path.name) if bit]
-                hit = {
-                    "plane": "traces",
-                    "id": ident,
-                    "title": " / ".join(title_bits) or f"{path.name}:{line_no}",
-                    "snippet": _clip(text),
-                    "score": 0.0,
-                    "ref": f"trace:{path.name}:{line_no}",
-                }
-                scored.append((score, file_pos, line_no, hit))
-        if scanned > _MAX_TRACE_LINES:
-            break
-    scored.sort(key=lambda item: (-item[0], item[1], item[2]))
-    return [hit for _score, _file_pos, _line_no, hit in scored[: max(1, limit)]]
-
-
-def _docs_lane(query: str, *, limit: int, root: Path) -> list[dict[str, Any]]:
-    from .stores.docs import WorkspaceDocsStore
-
-    adapter = WorkspaceDocsStore(root)
-    try:
-        rows = adapter.search(query, limit=max(1, limit))
-    except Exception:
-        rows = adapter._fallback_hits(query, max(1, limit))
-    hits: list[dict[str, Any]] = []
-    for row in rows:
-        file_id = str(row.get("file") or "")
-        line = int(row.get("line") or 0)
-        ident = str(row.get("id") or f"docs:{file_id}:{line}")
-        title = str(row.get("header") or (Path(file_id).stem if file_id else "docs"))
-        ref = str(row.get("read_ref") or (f"{file_id}:{line}" if file_id else ident))
-        hits.append({
-            "plane": "docs",
-            "id": ident,
-            "title": title,
-            "snippet": _clip(row.get("snippet") or row.get("text") or ""),
-            "score": 0.0,
-            "ref": ref,
-        })
-    return hits
-
-
-def _resolved(path: Path) -> Path:
-    try:
-        return path.expanduser().resolve()
-    except (OSError, RuntimeError):
-        return path.expanduser().absolute()
-
-
-def _detached_memory_root(ms: Any, memory_root: Path) -> bool:
-    try:
-        mem = _resolved(memory_root)
-        return mem not in {
-            _resolved(Path(ms.user_memory)),
-            _resolved(Path(ms.workspace_memory)),
-        }
-    except Exception:
-        return False
-
-
-def _inside_user_plane(path: Path, ms: Any) -> bool:
-    try:
-        from .stores.registry import _inside_any_user_plane
-
-        return bool(_inside_any_user_plane(path, ms))
-    except Exception:
-        return False
-
-
-def _optional_plane_root(kind: str, memory_root: Path) -> Path | None:
-    from .store import memory_store
-
-    ms = memory_store()
-    env_name = "AGENTS_TRACES_DIR" if kind == "traces" else "AGENTS_DOCS_PATH"
-    explicit = (os.environ.get(env_name) or "").strip()
-    candidates: list[Path] = []
-    if explicit:
-        candidates.append(Path(explicit).expanduser())
-    else:
-        if memory_root.name == "memory":
-            candidates.append(memory_root.parent / kind)
-        candidates.append(memory_root / kind)
-        if not _detached_memory_root(ms, memory_root):
-            if kind == "traces":
-                ws_traces = getattr(getattr(ms, "ws", None), "traces", None)
-                if ws_traces is not None:
-                    candidates.append(Path(ws_traces))
-            try:
-                candidates.append(Path(ms.home) / kind)
-            except Exception:
-                pass
-
-    seen: set[str] = set()
-    for candidate in candidates:
-        try:
-            key = os.path.normcase(os.path.abspath(str(candidate)))
-        except OSError:
-            key = str(candidate)
-        if key in seen:
-            continue
-        seen.add(key)
-        try:
-            if not candidate.is_dir():
-                continue
-        except OSError:
-            continue
-        if _inside_user_plane(candidate, ms):
-            continue
-        return candidate
-    return None
-
-
 def _fuse(lanes: list[tuple[str, list[dict[str, Any]]]]) -> list[dict[str, Any]]:
     scores: dict[tuple[str, str], float] = {}
     best: dict[tuple[str, str], dict[str, Any]] = {}
@@ -380,56 +170,27 @@ def omnisearch(
     planes: list[str] | None = None,
     limit: int = 20,
     project: str = "",
+    terms: Iterable[str] = (),
 ) -> dict[str, Any]:
-    """Search memory, tree, traces, and docs, then RRF-fuse uniform hits."""
+    """Memory, chats and documents from one index, and the outline of memory."""
+    from .find import available
+    from .tree import default_memory_root
+
     q = str(query or "").strip()
-    if not q:
-        return {"ok": True, "query": "", "planes_searched": [], "total": 0, "hits": []}
     selected = _normalize_planes(planes)
-    limit = max(1, int(limit or 20))
-    project = str(project or "").strip()
-    if not selected:
+    if not q or not selected:
         return {"ok": True, "query": q, "planes_searched": [], "total": 0, "hits": []}
-
-    lanes: list[tuple[str, list[dict[str, Any]]]] = []
-    searched: list[str] = []
-    memory_root = None
-    if any(plane in selected for plane in ("tree", "traces", "docs")):
-        from .tree import default_memory_root
-
-        memory_root = Path(default_memory_root())
-
-    for plane in selected:
-        if plane == "memory":
-            rows = _memory_lane(q, limit=limit, project=project)
-            searched.append(plane)
-            lanes.append((plane, rows))
-        elif plane == "tree":
-            if memory_root is not None and memory_root.is_dir():
-                rows = _tree_lane(q, limit=limit)
-                searched.append(plane)
-                lanes.append((plane, rows))
-        elif plane in {"traces", "docs"}:
-            if memory_root is None:
-                continue
-            root = _optional_plane_root(plane, memory_root)
-            if root is None:
-                continue
-            try:
-                if plane == "traces":
-                    rows = _traces_lane(q, limit=limit, root=root)
-                else:
-                    rows = _docs_lane(q, limit=limit, root=root)
-            except Exception:
-                continue
-            searched.append(plane)
-            lanes.append((plane, rows))
-
-    fused = _fuse(lanes)
-    return {
-        "ok": True,
-        "query": q,
-        "planes_searched": searched,
-        "total": len(fused),
-        "hits": fused[:limit],
-    }
+    limit = max(1, int(limit or 20))
+    there = available()
+    selected = [plane for plane in selected if plane == "tree" or plane in there]
+    asked = [plane for plane in selected if plane != "tree"]
+    hits: list[dict[str, Any]] = []
+    if asked:
+        hits = _found(q, planes=asked, terms=terms, limit=limit, project=str(project or "").strip())
+    if "tree" in selected:
+        if Path(default_memory_root()).is_dir():
+            tree = _tree_lane(q, limit=limit)
+            hits = _fuse([("found", hits), ("tree", tree)]) if hits else _fuse([("tree", tree)])
+        else:
+            selected.remove("tree")
+    return {"ok": True, "query": q, "planes_searched": selected, "total": len(hits), "hits": hits[:limit]}

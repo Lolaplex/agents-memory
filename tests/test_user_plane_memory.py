@@ -257,7 +257,7 @@ class TestSoloTurnRouting(UserPlaneCase):
         )
         ws_files = [str(h["file"]) for h in hits]
         self.assertIn("workspace/notes/wsnote.md", ws_files)
-        self.assertTrue((user.memory / ".index" / "fts.sqlite").is_file())
+        self.assertFalse((user.memory / ".index" / "search.sqlite").exists())
 
         user_hits = search_memory(
             "wsalpha-split-token wsbeta-split-token", scope="user"
@@ -267,30 +267,11 @@ class TestSoloTurnRouting(UserPlaneCase):
             "workspace FTS rows must never surface in user-scoped search",
         )
 
-    def test_workspace_scope_never_pulls_user_fts_hits(self):
-        user, _ws = self.setup_solo()
-        idx_dir = user.memory / ".index"
-        idx_dir.mkdir(parents=True, exist_ok=True)
-        (idx_dir / "fts.sqlite").write_bytes(b"")
-        import agents_memory.index as index_mod
-
-        calls: list = []
-
-        def fake_hybrid(query, project="", limit=20, db_path=None, scope=""):
-            calls.append((query, scope))
-            return [{"id": "user/USER.md"}]
-
-        # no module-attr patch: USER_MEMORY already resolves to the user
-        # plane memory dynamically in split mode — patching it would
-        # deliberately disable the plane (test/debug override semantics).
-        with patch.object(index_mod, "search_hybrid", fake_hybrid):
-            ws_hits = search_memory("fact", scope="workspace")
-            self.assertTrue(all("user-plane-fact" not in h["text"] for h in ws_hits))
-            proj_hits = search_memory("fact", scope="project")
-            self.assertTrue(all("user-plane-fact" not in h["text"] for h in proj_hits))
-            search_memory("fact", scope="user")
-            scopes = [scope for _query, scope in calls]
-            self.assertEqual(scopes, ["workspace", "project", "user"])
+    def test_workspace_and_project_scope_never_show_personal_memory(self):
+        self.setup_solo()
+        for scope in ("workspace", "project"):
+            hits = search_memory("fact", scope=scope)
+            self.assertTrue(all("user-plane-fact" not in h["text"] for h in hits))
 
     def test_add_memory_defaults_to_workspace_in_turn(self):
         user, ws = self.setup_solo()
@@ -817,8 +798,8 @@ class TestSharedActorPlane(UserPlaneCase):
             ws_hits = search_memory("wsalphaqq wsbetaqq", scope="workspace")
             self.assertIn("workspace/notes/wsfts.md", [str(h["file"]) for h in ws_hits])
 
-            alice_db = alice.memory / ".index" / "fts.sqlite"
-            ws_db = ws.memory / ".index" / "fts.sqlite"
+            alice_db = alice.memory / ".index" / "search.sqlite"
+            ws_db = ws.memory / ".index" / "search.sqlite"
             self.assertTrue(alice_db.is_file())
             self.assertTrue(ws_db.is_file())
             self.assertFalse((bob.memory / ".index").exists())
@@ -826,7 +807,7 @@ class TestSharedActorPlane(UserPlaneCase):
             def rows(db):
                 conn = sqlite3.connect(str(db))
                 try:
-                    return list(conn.execute("SELECT id, content FROM documents"))
+                    return list(conn.execute("SELECT file, text FROM parts"))
                 finally:
                     conn.close()
 

@@ -19,16 +19,13 @@ from typing import Any
 
 from . import store
 from .store import (
-    SEARCH_ALL,
     _read,
-    resolve_search_project,
 )
 
 # Deprecated import-time constants, resolved per call through the env store.
 _INDEX_ATTRS = {
     "INDEX_DIR": "index_dir",
     "FTS_DB": "fts_db",
-    "EMBEDDINGS_DB": "embeddings_db",
 }
 _STORE_PASSTHROUGH = {"USER_MEMORY", "CHRONICLE_DIR", "PROJECTS_MD"}
 
@@ -487,278 +484,19 @@ def remove_document(doc_id: str, db_path: Path | None = None) -> bool:
         conn.close()
 
 
-def _scope_filter_sql(scope: str, token: str) -> tuple[str, list[Any]]:
-    """SQL plane/project filter matching ``store._scoped_search_files``."""
-    plane_clauses: list[str] = []
-    params: list[Any] = []
-    if scope == "all":
-        return "", params
+def search_hybrid(query: str, project: str = "", limit: int = 20, scope: str = "") -> list[dict[str, Any]]:
+    """``find`` over memory files, with the frontmatter of each."""
+    from .find import find
 
-    def add_project() -> None:
-        if token == SEARCH_ALL:
-            plane_clauses.append("d.id LIKE 'project/%'")
-        elif token:
-            plane_clauses.append("(d.id LIKE 'project/%' AND d.project = ?)")
-            params.append(token)
-
-    if scope == "project":
-        plane_clauses.append("d.id LIKE 'project/%'")
-        if token and token != SEARCH_ALL:
-            plane_clauses[-1] = "(d.id LIKE 'project/%' AND d.project = ?)"
-            params.append(token)
-    else:
-        if scope in ("", "user"):
-            plane_clauses.append("d.id LIKE 'user/%'")
-        if scope in ("", "workspace"):
-            plane_clauses.append("d.id LIKE 'workspace/%'")
-        if token:
-            add_project()
-
-    if not plane_clauses:
-        return "", params
-    return " AND (" + " OR ".join(plane_clauses) + ")", params
-
-
-def _plane_for_target_path(target_path: Path) -> str:
-    """The production plane owning one index path, or 'all' for explicit paths."""
-    def norm(p: Path) -> str:
-        return os.path.normcase(os.path.abspath(str(p)))
-
-    for candidate, plane in _default_index_planes():
-        if norm(candidate) == norm(target_path):
-            return plane
-    return "all"
-
-
-def search_hybrid(
-    query: str,
-    semantic: bool | None = None,
-    project: str = "",
-    limit: int = 20,
-    db_path: Path | None = None,
-    scope: str = "",
-) -> list[dict[str, Any]]:
-    """Ranked FTS search across indexed markdown files.
-
-    Results carry the FTS snippet, rank, and stored mtime. ``scope`` uses the
-    same plane vocabulary as ``store.search_memory``; filtering is by document
-    id prefix. On split hosts the user/project and workspace indexes are
-    separate plane-local databases whose ranked rows are merged at this query
-    choke point.
-    """
-    if not query.strip():
-        return []
-
-    scope = (scope or "").strip().lower()
-    if scope not in {"", "workspace", "user", "project", "all"}:
-        raise ValueError(f"invalid search scope: {scope!r}")
-    clean_terms = re.findall(r"\w+", query)
-    if not clean_terms:
-        return []
-
-    try:
-        from . import embeddings as _embeddings
-    except ImportError:  # pragma: no cover - same-package import is stable
-        _embeddings = None
-    provider_on = bool(_embeddings is not None and _embeddings.configured())
-    if semantic is True and not provider_on:
-        raise RuntimeError(
-            "semantic=True requested but dense embeddings are disabled; set "
-            "AGENTS_MEMORY_EMBED_PROVIDER=local-http or fastembed"
-        )
-    dense_active = provider_on if semantic is None else bool(semantic and provider_on)
-
-    token = resolve_search_project(project)
-    if db_path is not None:
-        target_paths = [Path(db_path)]
-        ensure_fresh_index(target_paths[0])
-    else:
-        planes = _default_index_planes()
-        primary = planes[0][0]
-        workspace = planes[1][0] if len(planes) > 1 else None
-        if workspace is not None and scope == "workspace" and not token:
-            target_paths = [workspace]
-        elif workspace is not None and scope in {"", "all", "workspace"}:
-            # Default/all search spans both planes; project tokens may add
-            # project rows, which live in the user-plane index.
-            target_paths = [primary, workspace]
-        else:
-            target_paths = [primary]
-        ensure_fresh_index()
-
-    # Match exact phrase or individual words. FTS5's bm25 rank is ascending;
-    # stored mtime is the deterministic recency tie-break for equally ranked rows.
-    # Lane 2 (klanker#341): plane-local stdlib word+char-ngram TF-IDF cosine,
-    # fused with FTS5 via canonical file-level Reciprocal Rank Fusion (k=60).
-    fts_query = ' OR '.join(f'"{t}"' for t in clean_terms)
-    cand_limit = max(limit * 3, 60)
-
-    sql = """
-        SELECT d.id, d.title, d.project, d.frontmatter_json,
-               snippet(documents_fts, 3, '<b>', '</b>', '...', 15) as snip,
-               rank, d.mtime
-        FROM documents_fts
-        JOIN documents d ON documents_fts.id = d.id
-        WHERE documents_fts MATCH ?
-    """
-    params: list[Any] = [fts_query]
-    scope_sql, scope_params = _scope_filter_sql(scope, token)
-    sql += scope_sql
-    params.extend(scope_params)
-    sql += " ORDER BY rank, d.mtime DESC LIMIT ?"
-    params.append(cand_limit)
-
-    tfidf_sql = (
-        "SELECT d.id, d.title, d.headings, d.content, d.mtime, d.project, d.frontmatter_json"
-        " FROM documents d WHERE 1=1"
-        + scope_sql
-        + " ORDER BY d.id"
-    )
-
-    from .tfidf import build_tfidf_snippet, get_cached_tfidf
-
-    def _query_plane(conn: sqlite3.Connection) -> tuple[list[tuple], list[tuple]]:
-        cur = conn.cursor()
-        cur.execute(sql, params)
-        fts_rows = cur.fetchall()
-        cur.execute(tfidf_sql, scope_params)
-        doc_rows = cur.fetchall()
-        return fts_rows, doc_rows
-
-    fts_by_id: dict[str, tuple] = {}
-    doc_meta_by_id: dict[str, tuple] = {}
-    tfidf_by_id: dict[str, float] = {}
-    dense_by_id: dict[str, float] = {}
-
-    for target_path in target_paths:
-        fts_rows: list[tuple] = []
-        doc_rows: list[tuple] = []
-        for attempt in range(2):
-            conn = get_db(target_path)
-            try:
-                fts_rows, doc_rows = _query_plane(conn)
-            except sqlite3.OperationalError as exc:
-                conn.close()
-                if attempt == 1:
-                    raise
-                # Corrupt or incompatible derived cache: rebuild once, loudly,
-                # in the plane that owns this database.
-                print(
-                    "agents-memory: FTS query failed; rebuilding derived index "
-                    f"({type(exc).__name__}: {exc})",
-                    file=sys.stderr,
-                )
-                plane = _plane_for_target_path(target_path)
-                _rebuild_index_file(target_path, iter_index_sources(plane))
-                continue
-            conn.close()
-            break
-
-        for row in fts_rows:
-            doc_id = str(row[0])
-            prior = fts_by_id.get(doc_id)
-            if prior is None or float(row[5]) < float(prior[5]):
-                fts_by_id[doc_id] = row
-
-        if doc_rows:
-            for drow in doc_rows:
-                doc_meta_by_id[str(drow[0])] = drow
-            cache_ns = f"{os.path.normcase(os.path.abspath(str(target_path)))}|{scope}|{token}"
-            tfidf_idx = get_cached_tfidf(cache_ns, doc_rows)
-            for doc_id, score in tfidf_idx.search(query, limit=cand_limit):
-                prev = tfidf_by_id.get(doc_id)
-                if prev is None or score > prev:
-                    tfidf_by_id[doc_id] = score
-
-            if dense_active and _embeddings is not None:
-                dense_rows = _embeddings.semantic_lane_rows(
-                    target_path, doc_rows, query, cand_limit
-                )
-                for doc_id, score in dense_rows:
-                    prev = dense_by_id.get(doc_id)
-                    if prev is None or score > prev:
-                        dense_by_id[doc_id] = score
-
-    # Build ordered lane rankings across queried planes.
-    fts_ordered = sorted(
-        fts_by_id.values(),
-        key=lambda row: (float(row[5]), -float(row[6] or 0), str(row[0])),
-    )[:cand_limit]
-    tfidf_ordered = sorted(
-        tfidf_by_id.items(),
-        key=lambda kv: (
-            -kv[1],
-            -float((doc_meta_by_id.get(kv[0]) or (None, None, None, None, 0.0))[4] or 0.0),
-            kv[0],
-        ),
-    )[:cand_limit]
-    dense_ordered = sorted(
-        dense_by_id.items(),
-        key=lambda kv: (
-            -kv[1],
-            -float((doc_meta_by_id.get(kv[0]) or (None, None, None, None, 0.0))[4] or 0.0),
-            kv[0],
-        ),
-    )[:cand_limit]
-
-    # Canonical file-level RRF (k=60): fuse FTS5 + TF-IDF + optional Dense by
-    # canonical entity key,
-    # keeping source documents over projection copies when both surface.
-    rrf_k = 60.0
-    rrf_scores: dict[str, float] = {}
-    chosen_id: dict[str, str] = {}
-
-    def _register(doc_id: str, rank_1based: int) -> None:
-        canon = store.canonical_entity_key(doc_id)
-        rrf_scores[canon] = rrf_scores.get(canon, 0.0) + 1.0 / (rrf_k + rank_1based)
-        cur_id = chosen_id.get(canon)
-        if cur_id is None or (cur_id != canon and doc_id == canon):
-            chosen_id[canon] = doc_id
-
-    for idx_pos, row in enumerate(fts_ordered, 1):
-        _register(str(row[0]), idx_pos)
-    for idx_pos, (doc_id, _score) in enumerate(tfidf_ordered, 1):
-        _register(doc_id, idx_pos)
-    for idx_pos, (doc_id, _score) in enumerate(dense_ordered, 1):
-        _register(doc_id, idx_pos)
-
-    def _mtime_for(doc_id: str) -> float:
-        frow = fts_by_id.get(doc_id)
-        if frow is not None:
-            return float(frow[6] or 0.0)
-        drow = doc_meta_by_id.get(doc_id)
-        if drow is not None:
-            return float(drow[4] or 0.0)
-        return 0.0
-
-    fused_canons = sorted(
-        rrf_scores.keys(),
-        key=lambda c: (-rrf_scores[c], -_mtime_for(chosen_id[c]), chosen_id[c]),
-    )[: max(1, limit)]
-
-    hits: list[dict[str, Any]] = []
-    for canon in fused_canons:
-        doc_id = chosen_id[canon]
-        score = rrf_scores[canon]
-        frow = fts_by_id.get(doc_id)
-        if frow is not None:
-            _id, title, proj, fm_json, snip, _bm25, mtime = frow
-        else:
-            drow = doc_meta_by_id.get(doc_id)
-            if drow is None:
-                continue
-            _id, title, _headings, content, mtime, proj, fm_json = drow
-            snip = build_tfidf_snippet(str(content or ""), query)
-        fm = json.loads(fm_json) if fm_json else {}
-        hits.append({
-            "id": doc_id,
-            "title": title,
-            "project": proj,
-            "snippet": snip,
-            "rank": -round(score, 8),
-            "mtime": mtime,
-            "frontmatter": fm,
-        })
+    hits = []
+    for hit in find(query, project=project, scope=scope, kinds=("memory",), limit=limit):
+        try:
+            path = store.resolve_memory_path(hit["file"])
+            front = parse_frontmatter_and_content(_read(path))[0]
+            mtime = path.stat().st_mtime
+        except (OSError, ValueError):
+            continue
+        hits.append({**hit, "id": hit["file"], "mtime": mtime, "frontmatter": front})
     return hits
 
 

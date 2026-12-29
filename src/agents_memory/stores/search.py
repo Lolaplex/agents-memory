@@ -88,8 +88,8 @@ def _collect_store_rankings(
         name = getattr(s, "name", None) or s.get("name", "?")
         if store and name != store:
             continue
-        if skip_memory and name == "memory":
-            continue
+        if skip_memory and name in ("memory", "workspace-traces", "workspace-docs"):
+            continue  # these are in the search index
         if not store and not store_visible(
             s, scope=scope, project=project, user_visible=user_visible
         ):

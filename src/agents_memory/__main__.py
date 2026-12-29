@@ -446,6 +446,7 @@ def main(argv: list[str] | None = None) -> int:
             help="Search every registered clone plus the user store.",
         )
         parser.add_argument("--scope", default="", help="Store plane: workspace|user|project|all")
+        parser.add_argument("--term", action="append", default=[], help="Another wording the file may use. Repeatable.")
         try:
             ns = parser.parse_args(rest)
         except SystemExit:
@@ -456,7 +457,7 @@ def main(argv: list[str] | None = None) -> int:
             proj = ns.project.strip()
         else:
             proj = project_slug_for_cwd()
-        hits = search_memory(" ".join(ns.query), project=proj, scope=ns.scope)
+        hits = search_memory(" ".join(ns.query), project=proj, scope=ns.scope, terms=ns.term)
         for hit in hits:
             print(f"{hit.get('id', '?')} {hit.get('text', '')}")
         return 0

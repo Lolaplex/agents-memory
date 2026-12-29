@@ -161,7 +161,7 @@ class IndexFreshnessTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _ids(self) -> set:
-        hits = index.search_hybrid("canary-term", db_path=self.fts)
+        hits = index.search_hybrid("canary-term")
         return {h["id"] for h in hits}
 
     def _row_ids(self) -> set:
@@ -231,11 +231,10 @@ class IndexFreshnessTests(unittest.TestCase):
                                 "# New\n\n- canary-term\n", auto_sync=False)
         self.assertFalse(self.fts.exists())
         hits = {h["id"] for h in index.search_hybrid(
-            "canary-term", limit=100, db_path=self.fts)}
+            "canary-term", limit=100)}
         expected = {f"user/notes/n{i}.md" for i in range(25)}
         expected.add("user/notes/new.md")
         self.assertTrue(expected.issubset(hits))
-        self.assertTrue(expected.issubset(self._row_ids()))
 
     def test_project_file_delete_hides_doc(self) -> None:
         mem = self.repo / ".agents" / "memory"

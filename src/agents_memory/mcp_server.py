@@ -25,6 +25,7 @@ from .store import (
     inventory_report,
     maybe_run_startup_noise_pass,
     parse_projects,
+    projects_for_agent,
     staging_status_summary,
     sync_injection,
 )
@@ -89,29 +90,33 @@ mcp.add_tool = _add_tool  # type: ignore[method-assign]
 
 
 @mcp.tool()
-def search_memory(query: str, project: str = "", scope: str = "", limit: int = 20) -> str:
-    """Search typed markdown. Empty project= searches memory planes, not repo clones.
+def search_memory(
+    query: str, terms: list[str] | None = None, project: str = "", scope: str = "", limit: int = 10
+) -> str:
+    """Find what is known: memory files, decisions of all projects, past chats and
+    documents of this workspace. Use it before asking the user something they may
+    have said before.
 
-    scope: "workspace" is project/room memory; "user" is personal durable
-    preferences/facts about the human. User-less/shared turns have no
-    accessible user plane. Default "" unions workspace+user on split solo
-    hosts (workspace hits first), or searches the legacy user store.
+    query: the question or the name you look for.
+    terms: ALWAYS pass 3 to 5 other wordings the file may use: synonyms, the
+    English and the German word, likely file names. The search knows only words,
+    you know what they mean. Example: query "wer darf deployen", terms
+    ["deploy permission", "release workflow", "deployment rechte", "approve merge"].
 
-    Pass project=<slug> for that clone plus the user store. project=* searches every
-    registered clone. Exact substring first (max two hits per file, hash ids), then
-    ranked FTS5 fill so one noisy file does not hide another. ``limit`` caps the
-    returned hits (default 20). Repo architecture: get_project_memories(slug) or
-    pass project=. Does not search product chat/jsonl.
+    project: <slug> leaves out all other projects.
+    scope: "workspace" is project/room memory with chats and documents; "user" is personal durable
+    knowledge about the human; "project" only projects. A shared workspace never
+    shows personal memory.
     """
     try:
-        hits = store_search(query, project=project, scope=scope, limit=limit)
+        hits = store_search(query, project=projects_for_agent(project), scope=scope, limit=limit, terms=terms or [])
         if not hits:
-            return f"No local memories for '{query}'" + (f" in {project}" if project else "")
+            return f"No local memories for '{query}'" + (f" in {project}" if project else "") + ". Try other terms."
         lines = [f"Found {len(hits)} hits:"]
         for h in hits:
-            display = str(h.get("snippet") or h["text"])
-            display = re.sub(r"</?b>", "", display)
-            lines.append(f"- [{h['id']}] {display}")
+            what = " ".join(str(h.get("snippet") or h["text"]).split())
+            when = f" ({h['ts'][:10]}, {h.get('role') or 'chat'})" if h.get("ts") else ""
+            lines.append(f"- [{h['id']}]{when} {what}")
         return "\n".join(lines)
     except Exception as e:
         return f"Error searching local memory: {e}"
@@ -476,24 +481,17 @@ def omnisearch(
     planes: list[str] | None = None,
     limit: int = 20,
     project: str = "",
+    terms: list[str] | None = None,
 ) -> str:
-    """Read-only unified cross-plane search over memory, tree, traces, and docs.
+    """``search_memory`` as JSON, for programs, with the outline of the memory.
 
-    Returns JSON with ``planes_searched`` and uniform RRF-fused hits:
-    ``plane``, ``id``, ``title``, ``snippet``, ``score``, and ``ref``.
-    ``planes`` is a list subset of ``["memory", "tree", "traces", "docs"]``;
-    omit it to search all available planes. Missing trace/docs directories
-    are skipped cleanly. ``project`` scopes the memory plane like search_memory.
+    ``planes``: any of "memory", "tree", "traces" (chats), "docs". ``terms`` as in
+    search_memory. Each hit has plane, id, title, snippet, score and ref.
     """
     try:
         from .omnisearch import omnisearch as run_omnisearch
 
-        result = run_omnisearch(
-            query,
-            planes=planes or None,
-            limit=limit,
-            project=project,
-        )
+        result = run_omnisearch(query, planes=planes or None, limit=limit, project=projects_for_agent(project), terms=terms or [])
         return json.dumps(result, indent=2, ensure_ascii=False)
     except Exception as e:
         return f"Error running omnisearch: {e}"
@@ -521,7 +519,7 @@ def main() -> int:
         # Boot only verifies freshness: an unconditional rebuild_index()
         # re-reads the whole corpus before mcp.run() can answer
         # "initialize" — on large stores that outlives client handshake
-        # timeouts. search_hybrid already calls ensure_fresh_index()
+        # timeouts. get_related already calls ensure_fresh_index()
         # per query, so a stale index still self-heals on first use.
         from .index import ensure_fresh_index
         ensure_fresh_index()

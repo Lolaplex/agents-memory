@@ -8,19 +8,14 @@ Version: see [`VERSION`](VERSION).
 
 ### `search_memory(query, project="", scope="", limit=20)`
 
-Search local markdown. **Default (`project` omitted) searches memory planes, not every registered clone**: the legacy user store on unsplit hosts, or workspace+user memory on split solo hosts. An unqualified search must not leak every registered clone.
+Find memory files, past chats and documents of the workspace with one question.
 
-- `project=<slug>` — that clone's `<repo>/.agents/memory/` plus the selected memory plane(s).
-- `project=*` (or `all`) — every registered clone plus the selected memory plane(s).
-- `scope=workspace|user|project|all` — restrict the memory plane; shared workspaces expose only an explicitly declared actor plane, and ambient shared turns expose none.
-- `limit` — maximum hits, default 20.
+- `terms`: three to five other wordings the file may use, also in another language. The search knows only words, the calling model knows what they mean. This replaces an embedding model.
+- `project=<slug>` leaves out all other projects. Without it the tool searches all registered projects. In a shared workspace it searches none of them unless one is named, because other people read the answer. (In Python the default is none.)
+- `scope=workspace|user|project|all` narrows to one plane. A shared workspace shows only an explicitly declared actor plane, an ambient shared turn shows none.
+- `limit`: most hits, default 10.
 
-Exact substring first (at most two hits per file) with stable hash-anchored IDs (`<rel_path>:<line>#<hash8>`, e.g. `user/notes/programming/chat-stores.md:3#a1b2c3d4`), then ranked FTS5/TF-IDF fill from other files so one noisy exact file does not hide another. The FTS index builds on demand when missing or stale; when `AGENTS_MEMORY_EMBED_PROVIDER` enables dense embeddings, vectors form a third plane-local lane and are fused by canonical file-level reciprocal rank fusion. Ranked hits carry snippet/rank/mtime metadata in Python; MCP renders the snippet when present. Automatic workspace trace/docs adapters and configured stores are fused across sources by a second RRF level under strict plane visibility; every hit carries `source`, `store`, `plane`, `project`, and `provenance` metadata. Repo architecture: `get_project_memories(slug)` or pass `project=`. Does **not** search product chat/jsonl graves directly — trace adapters expose the bounded observability plane, while `chats-index.md` remains the pointer catalog.
-Appends staging overflow notice if staging depth >= threshold.
-
-### Optional dense retrieval lane
-
-Dense embeddings are optional derived retrieval state, never source of truth. `AGENTS_MEMORY_EMBED_PROVIDER=off|local-http|fastembed` defaults to `off`; `local-http` uses the OpenAI-compatible `AGENTS_MEMORY_EMBED_URL` (default `http://127.0.0.1:11434/v1/embeddings`) and `AGENTS_MEMORY_EMBED_MODEL`. Non-loopback endpoints are refused unless `AGENTS_MEMORY_EMBED_ALLOW_REMOTE=1` explicitly acknowledges remote text export. Vectors live in the owning plane's disposable `.index/embeddings.sqlite`, keyed by document id with mtime/size/content SHA/model validation, and fuse as Lane C with FTS5 + TF-IDF by canonical file-level RRF. `semantic=True` without a configured provider is a loud error.
+One hit per file or chat, best first. Files with the very words come before all others, then files whose words begin alike or share letter triples, fused by reciprocal rank. Hits have a stable id (`<rel_path>:<line>#<hash8>`, e.g. `user/notes/programming/chat-stores.md:3#a1b2c3d4`) and in Python `text`, `snippet` (the section around it), `source`, `store`, `plane`, `project` and `provenance`. The index is `.index/search.sqlite` in each plane: the one of a person holds their memory and projects, the one of a workspace its memory, chats and documents. It reads only changed files again and can be deleted at any time. The docs of a named project and stores from `stores.json` are added at query time.
 
 ### `add_memory(fact_or_message, kind="", name="", project="", collection="", force=false)`
 

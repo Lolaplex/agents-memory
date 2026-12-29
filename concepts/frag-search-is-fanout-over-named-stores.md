@@ -9,8 +9,8 @@ agents-memory is a **retrieval engine over named stores**, not a memory
 format. What backs a store is config (`stores.json`), not code: the
 markdown corpus is one store, a repo's `docs/decisions`+`concepts/` is
 another, agents-store can be a third — the engine only sees the
-`Store` protocol and merges ranked lists by RRF (k=60, the same constant
-the FTS/TF-IDF fusion already used).
+`Store` protocol and merges ranked lists by RRF (k=60). Memory, chats and
+documents of the workspace share one index since decision 003.
 
 This retires the idea that memory lives in a blessed directory shape.
 The per-repo `.agents/memory` mechanic is dead — durable rulings now live

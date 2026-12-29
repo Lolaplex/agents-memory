@@ -8,8 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Added unified incremental per-plane SQLite FTS5 + trigram search engine (`agents_memory.unified_index`) with model-supplied cross-language term expansion and strict user/workspace DB isolation.
+- One search over memory files, past chats and documents (`agents_memory.find`), behind `search_memory`, `omnisearch` and the CLI. The caller passes `terms`, other wordings also in another language (CLI: `--term`). See decision 003 for the measurements.
 - Added ABI conformance fixture `010-search-delete-roundtrip.json` covering add, search, delete, and post-delete absence roundtrip.
+
+### Changed
+- The MCP tool `search_memory` searches all registered projects unless one is named. In a shared workspace it searches none of them unless one is named.
+
+### Removed
+- The merge tree, TF-IDF and embedding lanes with `AGENTS_MEMORY_MTREE` and `AGENTS_MEMORY_EMBED_*`, the unused `agents_memory.unified_index`, and `scripts/vector_probe.py`.
 
 ## [1.5.0] - 2026-12-28
 

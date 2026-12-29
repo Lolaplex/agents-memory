@@ -1,13 +1,15 @@
 ---
 title: "Decision 002: Index and Retrieval Architecture — FTS5 + TF-IDF RRF"
 date: "2026-08-24"
-status: "implemented"
+status: "superseded"
 refs:
   - user/concepts/cache-law
   - .agents/memory/decisions/001-semantic-capability-platform
 ---
 
 # Decision 002: Index and Retrieval Architecture — FTS5 + TF-IDF RRF
+
+Superseded by [decision 003](003-one-search.md).
 
 ## Context & Bench Findings
 

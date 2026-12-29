@@ -49,7 +49,7 @@ class ColdIndexTests(unittest.TestCase):
 
         hits = store.search_memory("alpha-cold-token beta-cold-token")
 
-        self.assertTrue(self.fts.is_file(), "search must build the missing FTS index")
+        self.assertTrue(self.fts.with_name("search.sqlite").is_file())
         self.assertIn("user/notes/split.md", {h["file"] for h in hits})
 
     def test_corrupt_index_is_rebuilt_from_markdown(self) -> None:
@@ -107,7 +107,7 @@ class ColdIndexTests(unittest.TestCase):
 
         self.assertIn("user/notes/fresh.md", {h["file"] for h in hits})
 
-    def test_fts_hits_carry_snippet_rank_and_mtime(self) -> None:
+    def test_fts_hits_carry_snippet_and_rank(self) -> None:
         notes = self.user / "notes"
         notes.mkdir()
         (notes / "quality.md").write_text(
@@ -117,13 +117,8 @@ class ColdIndexTests(unittest.TestCase):
         hits = store.search_memory("snipalpha-token snipbeta-token")
         hit = next(h for h in hits if h["file"] == "user/notes/quality.md")
         self.assertIn("snippet", hit)
-        self.assertIn("<b>", hit["snippet"])
-        self.assertIn(
-            "snipalpha-token",
-            hit["snippet"].replace("<b>", "").replace("</b>", ""),
-        )
+        self.assertIn("snipalpha-token", hit["snippet"])
         self.assertIn("rank", hit)
-        self.assertIn("mtime", hit)
 
     def test_search_hybrid_uses_recency_as_tie_break(self) -> None:
         notes = self.user / "notes"
@@ -137,7 +132,7 @@ class ColdIndexTests(unittest.TestCase):
         os.utime(new, (1_700_000_100, 1_700_000_100))
         index.rebuild_index(db_path=self.fts)
 
-        hits = index.search_hybrid("recency-tie-token", db_path=self.fts)
+        hits = index.search_hybrid("recency-tie-token")
 
         self.assertGreaterEqual(len(hits), 2)
         self.assertEqual(hits[0]["id"], "user/notes/new.md")

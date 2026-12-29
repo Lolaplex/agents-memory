@@ -67,13 +67,13 @@ class IndexAndViewerTests(unittest.TestCase):
         self.assertTrue(self.test_fts_db.exists())
 
         # Search exact & hybrid terms
-        hits = index.search_hybrid("disposable cache", db_path=self.test_fts_db)
+        hits = index.search_hybrid("disposable cache")
         self.assertGreaterEqual(len(hits), 1)
         self.assertEqual(hits[0]["id"], "user/concepts/cache-law.md")
-        self.assertEqual(hits[0]["title"], "Index As Cache Law")
+        self.assertIn("Index As Cache Law", hits[0]["title"])
 
         # Project scoped search
-        proj_hits = index.search_hybrid("Demonstration", project="demo", db_path=self.test_fts_db)
+        proj_hits = index.search_hybrid("Demonstration", project="demo")
         self.assertEqual(len(proj_hits), 1)
         self.assertEqual(proj_hits[0]["project"], "demo")
 

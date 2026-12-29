@@ -107,27 +107,17 @@ When a write receipt is returned, `secrets_redacted` is the count. It is not a f
 
 ## Index-as-cache law
 
-Any index, embedding store, or search acceleration structure is a **disposable cache** derived from the markdown files on disk.
+Any index or search acceleration structure is a **disposable cache** derived from the markdown files on disk.
 
 | Rule | Consequence |
 |------|-------------|
 | Markdown is source of truth | Delete the index; rebuild from files; same results |
 | Index never auto-writes memory | A search hit does not become a fact. `suggest_links` proposes; human accepts via explicit `add_memory` with refs |
-| Embedding vectors are optional | FTS is the baseline. Embeddings improve ranking but are not required for correctness |
+| No embedding model | The calling model passes other wordings (`terms`) instead |
 | Index location: `<ws>/memory/.index/` | Gitignored. Not shipped, not synced, not versioned |
 | Rebuild command: `rebuild_index` | Deterministic from current markdown tree. No incremental-only state that can't be reconstructed |
 
 An index that cannot be deleted and rebuilt is a second store. That is a regression.
-
-### Embedding cache config disclosure convention
-
-When an embedding vector cache (`embeddings.sqlite`) is generated, it must record a configuration header containing:
-- `model_id`: Canonical identifier of the embedding model
-- `dimension`: Vector dimensionality (e.g. 768, 1536)
-- `instruct_prefix`: Query/document prefix string used (e.g. `"passage: "` or `"query: "`)
-- `created_at`: Unix timestamp of the index run
-
-Embedding caches missing configuration metadata or generated with mismatched instruct prefixes must be invalidated and rebuilt.
 
 ## Relation frontmatter
 
@@ -239,4 +229,4 @@ Before adding a feature to agents-memory, check:
 - [ ] Does it merge external stores or databases? → **No.** Explicit references, not merged tables.
 - [ ] Does it rewrite user text on write? → **No.** File as given; path is the tool's job.
 - [ ] Does it make always-on injection longer than identity + project map? → **No.** Details are retrieved, not injected.
-- [ ] Does it require an embedding database for correctness? → **No.** Embeddings are optional ranking boost.
+- [ ] Does it require an embedding database for correctness? → **No.**

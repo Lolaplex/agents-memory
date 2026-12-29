@@ -34,8 +34,10 @@ import sys
 import threading
 import time
 import urllib.parse
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -351,10 +353,6 @@ class MemoryStore:
         return self.index_dir / "fts.sqlite"
 
     @property
-    def embeddings_db(self) -> Path:
-        return self.index_dir / "embeddings.sqlite"
-
-    @property
     def orphans(self) -> Path:
         return self.memory / "orphans"
 
@@ -428,8 +426,39 @@ class MemoryStore:
 _STORES: dict[str, MemoryStore] = {}
 
 
+@dataclass
+class _Pinned:
+    store: MemoryStore
+    folders: dict[tuple[str, str], Path] = field(default_factory=dict)
+    scan_roots: list[str] | None = None
+
+
+_PINNED: ContextVar[_Pinned | None] = ContextVar("agents_memory_pinned_store", default=None)
+
+
+@contextmanager
+def pinned_store() -> Iterator[MemoryStore]:
+    """Resolve workspace, person and project folders once for one operation.
+
+    Each lookup reads several config files. A search asks thousands of times.
+    """
+    held = _PINNED.get()
+    if held is not None:
+        yield held.store
+        return
+    ms = memory_store()
+    token = _PINNED.set(_Pinned(ms))
+    try:
+        yield ms
+    finally:
+        _PINNED.reset(token)
+
+
 def memory_store(workspace: Workspace | None = None) -> MemoryStore:
     """The store for ``workspace`` (env-selected when None), cached per dir."""
+    held = _PINNED.get()
+    if workspace is None and held is not None:
+        return held.store
     ws = _current_workspace(workspace)
     plane = _resolve_user_plane(ws)
     try:
@@ -675,6 +704,15 @@ class Project:
 
     @property
     def path_obj(self) -> Path:
+        held = _PINNED.get()
+        if held is None:
+            return self._find_folder()
+        key = (self.slug, self.path)
+        if key not in held.folders:
+            held.folders[key] = self._find_folder()
+        return held.folders[key]
+
+    def _find_folder(self) -> Path:
         # 1. Host-local path override (host_paths.json)
         try:
             hp = load_host_paths().get(self.slug)
@@ -1437,6 +1475,15 @@ def profile_title() -> str:
 
 
 def scan_roots() -> list[str]:
+    held = _PINNED.get()
+    if held is not None:
+        if held.scan_roots is None:
+            held.scan_roots = _read_scan_roots()
+        return held.scan_roots
+    return _read_scan_roots()
+
+
+def _read_scan_roots() -> list[str]:
     return [str(Path(r).expanduser()) for r in (load_scan().get("roots") or [])]
 
 
@@ -2658,7 +2705,6 @@ def _markdown_under(root: Path) -> list[Path]:
 
 
 SEARCH_ALL = "*"
-EXACT_HITS_PER_FILE = 2
 
 
 def resolve_search_project(project: str) -> str:
@@ -2749,11 +2795,11 @@ def iter_memory_files(project: str = "") -> list[Path]:
     return out
 
 
-_MEMORY_FILE_CACHE: dict[str, tuple[float, list[str]]] = {}
-
-
 def clear_memory_cache() -> None:
-    _MEMORY_FILE_CACHE.clear()
+    """The next search looks at the files again."""
+    from . import sources
+
+    sources.invalidate_corpus()
 
 
 def _agent_turn() -> bool:
@@ -2832,31 +2878,6 @@ def _finish_store_write() -> None:
         pass
 
 
-def _read_cached_lines(path: Path, sig_ns: int | None = None) -> list[str]:
-    """Cached ``splitlines()`` for one file, validated by mtime signature.
-
-    Corpus-scan callers pass the snapshot's ``mtime_ns`` — zero syscalls.
-    Ad-hoc callers leave ``sig_ns`` None and pay one stat (same semantics
-    as the legacy resolve+stat check).
-
-    Keyed on ``str(path)``: corpus paths are canonical root-joined scan
-    paths, identical to ``str(path.resolve())`` without the syscall.
-    """
-    key = str(path)
-    if sig_ns is None:
-        try:
-            sig_ns = path.stat().st_mtime_ns
-        except OSError:
-            return []
-    cached = _MEMORY_FILE_CACHE.get(key)
-    if cached is not None and cached[0] == sig_ns:
-        return cached[1]
-    text = _read(path)
-    lines = text.splitlines()
-    _MEMORY_FILE_CACHE[key] = (sig_ns, lines)
-    return lines
-
-
 def _memory_hit_plane(ident: str) -> tuple[str, str]:
     head, _, rest = ident.partition("/")
     if head == "project":
@@ -2882,126 +2903,6 @@ def _line_search_hit(ident: str, line_no: int, text: str) -> dict[str, Any]:
     }
 
 
-def _scoped_search_files(ms: MemoryStore, scope: str, token: str) -> list[Path]:
-    """File set for one search: scope-aware plane union with dedupe."""
-    if not ms.has_split_user_plane and not _planeless_shared_workspace(ms):
-        # Unmigrated solo hosts have no separate workspace corpus, but project
-        # scope is still strict and scope=all still includes every legal plane.
-        if scope == "project":
-            return iter_project_memory_files(token)
-        if scope == "all":
-            return iter_user_memory_files() + iter_project_memory_files("")
-        return iter_memory_files(project=token)
-    seen: set[str] = set()
-    out: list[Path] = []
-
-    def _add(paths: list[Path]) -> None:
-        for path in paths:
-            key = os.path.normcase(os.path.abspath(path))
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append(path)
-
-    if scope == "project":
-        _add(iter_project_memory_files(token))
-        return out
-    if scope == "all":
-        # Genuinely all planes: workspace + user + every project memory file.
-        _add(iter_workspace_memory_files())
-        _add(iter_user_memory_files())
-        _add(iter_project_memory_files(""))
-        return out
-
-    project_files: list[Path] = []
-    if token == SEARCH_ALL:
-        project_files = iter_project_memory_files("")
-    elif token:
-        project_files = iter_project_memory_files(token)
-    if scope == "workspace":
-        _add(iter_workspace_memory_files())
-    elif scope == "user":
-        _add(iter_user_memory_files())
-    else:
-        # Default: workspace hits first, then user-plane memory.
-        _add(iter_workspace_memory_files())
-        _add(iter_user_memory_files())
-    _add(project_files)
-    return out
-
-
-def _bulk_memory_file_ids(paths: list[Path], ms: MemoryStore) -> list[str]:
-    """file_id() for one search batch without re-resolving the workspace per file.
-
-    ``file_id`` is deliberately dynamic for correctness in multi-workspace
-    processes. Search already knows the batch's store, so resolving plane and
-    project roots once avoids hundreds of repeated workspace resolutions on
-    larger corpora. Fallback order is identical to ``file_id``.
-    """
-    lexical_user_root = Path(_attr("USER_MEMORY"))
-    try:
-        user_root = lexical_user_root.resolve()
-    except OSError:
-        user_root = lexical_user_root.absolute()
-    workspace_root: Path | None = None
-    if ms.has_split_user_plane or _planeless_shared_workspace(ms):
-        try:
-            workspace_root = ms.workspace_memory.resolve()
-        except OSError:
-            workspace_root = ms.workspace_memory.absolute()
-    project_roots: list[tuple[Path, str]] = []
-    lexical_project_roots: list[tuple[Path, str]] = []
-    for proj in parse_projects():
-        if proj.path_obj.is_dir():
-            mem_root = proj.path_obj / ".agents" / "memory"
-            lexical_project_roots.append((mem_root, proj.slug))
-            try:
-                proot = mem_root.resolve()
-            except OSError:
-                proot = mem_root.absolute()
-            project_roots.append((proot, proj.slug))
-
-    def identify(path: Path) -> str:
-        # Search paths are normally yielded by rglob under the exact root object,
-        # so a lexical relative_to succeeds without a Windows realpath syscall.
-        # Resolved paths remain the fallback for symlinked/aliased roots.
-        if workspace_root is not None:
-            try:
-                return f"workspace/{path.relative_to(ms.workspace_memory).as_posix()}"
-            except ValueError:
-                pass
-        try:
-            return f"user/{path.relative_to(lexical_user_root).as_posix()}"
-        except ValueError:
-            pass
-        for mem_root, slug in lexical_project_roots:
-            try:
-                return f"project/{slug}/{path.relative_to(mem_root).as_posix()}"
-            except ValueError:
-                continue
-        try:
-            resolved = path.resolve()
-        except OSError:
-            resolved = path.absolute()
-        if workspace_root is not None:
-            try:
-                return f"workspace/{resolved.relative_to(workspace_root).as_posix()}"
-            except ValueError:
-                pass
-        try:
-            return f"user/{resolved.relative_to(user_root).as_posix()}"
-        except ValueError:
-            pass
-        for proot, slug in project_roots:
-            try:
-                return f"project/{slug}/{resolved.relative_to(proot).as_posix()}"
-            except ValueError:
-                continue
-        return file_id(path)
-
-    return [identify(p) for p in paths]
-
-
 def canonical_entity_key(fid: str) -> str:
     """Canonical dedupe key for one memory file id.
 
@@ -3019,28 +2920,6 @@ def canonical_entity_key(fid: str) -> str:
     return fid
 
 
-def _fts_doc_allowed(fid: str, scope: str, token: str) -> bool:
-    """Defense-in-depth plane gate for ranked rows before path resolution."""
-    head, _, rest = fid.partition("/")
-    is_project = head == "project"
-    slug = rest.partition("/")[0] if is_project else ""
-    project_allowed = is_project and (
-        token == SEARCH_ALL or not token or slug == token
-    )
-    if scope == "all":
-        return head in {"user", "workspace", "project"}
-    if scope == "project":
-        return project_allowed
-    allowed = False
-    if scope in ("", "user"):
-        allowed = allowed or head == "user"
-    if scope in ("", "workspace"):
-        allowed = allowed or head == "workspace"
-    if token:
-        allowed = allowed or (is_project and (token == SEARCH_ALL or slug == token))
-    return allowed
-
-
 def _merge_plane_store_hits(
     query: str,
     memory_hits: list[dict[str, Any]],
@@ -3049,7 +2928,8 @@ def _merge_plane_store_hits(
     scope: str,
     project: str,
 ) -> list[dict[str, Any]]:
-    """Level-2 RRF fusion across memory and legally visible plane sources."""
+    """Add sources that have no place in the search index: docs of a named
+    project and ``stores.json``."""
     try:
         from .stores.registry import user_plane_legally_visible
         from .stores.search import extra_store_rankings, rrf_merge
@@ -3082,36 +2962,41 @@ def _merge_plane_store_hits(
     return rrf_merge(rankings, limit=limit)
 
 
+def projects_for_agent(project: str) -> str:
+    """An agent that names no project means all of them. Not in a shared
+    workspace: other people read the answer there."""
+    return project or ("" if memory_store().is_shared_workspace else SEARCH_ALL)
+
+
 def search_memory(
     query: str,
     project: str = "",
     limit: int = 20,
     scope: str = "",
     include_stores: bool = True,
+    terms: Sequence[str] = (),
 ) -> list[dict]:
-    """Exact substring first (capped per file), then FTS5 fill from other files.
+    """The best places for a question, see ``find.find``.
 
-    ``scope`` selects the store plane: ``""`` (workspace+user on split solo
-    hosts, legacy user store otherwise), ``"workspace"``, ``"user"`` or
-    ``"project"``/``"all"``. Shared workspaces never touch the user plane —
-    an explicit ``scope="user"`` there raises ``PermissionError``.
+    ``scope`` narrows to ``"workspace"``, ``"user"`` or ``"project"``. Shared
+    workspaces never touch the user plane, there ``scope="user"`` raises
+    ``PermissionError``. ``project`` leaves out all other projects.
 
-    When ``include_stores`` is true, automatic plane sources (workspace
-    traces/docs, registered-project repo docs) and legally visible configured
-    stores fuse with the unified memory ranking through cross-store RRF.
-    Plane isolation still applies: user scope never activates another user's
-    plane, workspace scope stays on workspace sources, and project scope is
-    bound to registered project slugs.
+    ``include_stores`` adds past chats and documents of the workspace, the docs
+    of a named project, and sources from ``stores.json``.
     """
-    from .retrieval import search_memory as _waterfall_search
+    from .find import KINDS, find
 
-    return _waterfall_search(
-        query,
-        project=project,
-        limit=limit,
-        scope=scope,
-        include_stores=include_stores,
-    )
+    kinds = KINDS if include_stores else ("memory",)
+    with pinned_store():
+        hits = find(query, terms=terms, project=project, scope=scope, kinds=kinds, limit=limit)
+        if include_stores and query.strip():
+            # The docs of every repo at once would bury the ranked hits.
+            named = "" if project == SEARCH_ALL else resolve_search_project(project)
+            hits = _merge_plane_store_hits(
+                query, hits, max(1, limit), scope=(scope or "").strip().lower(), project=named
+            )
+    return hits[: max(1, limit)]
 
 
 KIND_FOLDERS = {
@@ -3703,7 +3588,6 @@ def remove_staging_bullet(
                 new_lines.append(line)
             if file_modified:
                 _persist_memory_file(path, "\n".join(new_lines))
-                _MEMORY_FILE_CACHE.pop(str(path.resolve()), None)
                 return True
     return False
 

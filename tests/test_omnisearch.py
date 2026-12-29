@@ -39,7 +39,7 @@ class OmnisearchTests(unittest.TestCase):
             "ts": "2026-03-01T10:00:00Z",
             "metadata": {"role": "user", "content": "omnineedle trace token"},
         }
-        (self.traces / "capture.jsonl").write_text(
+        (self.traces / "2026-03-01.jsonl").write_text(
             json.dumps(event) + "\n", encoding="utf-8"
         )
         (self.docs / "stacks" / "guide.md").write_text(
@@ -58,8 +58,8 @@ class OmnisearchTests(unittest.TestCase):
             patch.dict(
                 os.environ,
                 {
-                    "AGENTS_TRACES_DIR": "",
-                    "AGENTS_DOCS_PATH": "",
+                    "AGENTS_TRACES_DIR": str(self.traces),
+                    "AGENTS_DOCS_PATH": str(self.docs),
                     "AGENTS_NO_UPDATE_CHECK": "1",
                 },
                 clear=False,
@@ -120,6 +120,7 @@ class OmnisearchTests(unittest.TestCase):
             patch.object(store, "PROJECTS_MD", sparse_memory / "PROJECTS.md"),
             patch.object(index, "USER_MEMORY", sparse_memory),
             patch.object(index, "PROJECTS_MD", sparse_memory / "PROJECTS.md"),
+            patch.dict(os.environ, {"AGENTS_TRACES_DIR": "", "AGENTS_DOCS_PATH": ""}),
         ):
             result = omnisearch("omnineedle", limit=10)
         self.assertTrue(result["ok"])
@@ -141,8 +142,6 @@ class OmnisearchTests(unittest.TestCase):
             "AGENTS_USER",
             "AGENTS_USER_DIR",
             "AGENTS_MEMORY_PATH",
-            "AGENTS_TRACES_DIR",
-            "AGENTS_DOCS_PATH",
         ):
             env.pop(key, None)
         proc = subprocess.run(

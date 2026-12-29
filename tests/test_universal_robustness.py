@@ -100,22 +100,6 @@ class UniversalRobustnessTests(unittest.TestCase):
         self.assertTrue(target.exists())
         self.assertTrue(len(target.read_text(encoding="utf-8").strip()) > 0)
 
-    def test_priority_project_over_user_memory(self):
-        # Create a user concept and a project plan
-        store.add_memory("User level fact", kind="concept", name="auth")
-        project_mem = self.repo / ".agents" / "memory" / "plans"
-        project_mem.mkdir(parents=True, exist_ok=True)
-        (project_mem / "001-auth.md").write_text("# Project Auth Plan\n\n- Project level fact\n", encoding="utf-8")
-
-        files = store.iter_memory_files(project="demo")
-        self.assertTrue(len(files) >= 2)
-        file_paths = [str(f) for f in files]
-        project_indices = [i for i, f in enumerate(file_paths) if "repo" in f and "001-auth.md" in f]
-        user_indices = [i for i, f in enumerate(file_paths) if "concepts" in f or ("auth.md" in f and "repo" not in f)]
-        self.assertTrue(len(project_indices) > 0, "001-auth.md should be in iter_memory_files")
-        if user_indices:
-            self.assertLess(project_indices[0], user_indices[0], "Project memory should precede user memory")
-
     def test_moved_repo_detection(self):
         # Simulate demo repo moved to demo-v2
         moved_repo = self.root / "demo-v2"

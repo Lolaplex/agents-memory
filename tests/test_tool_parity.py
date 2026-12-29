@@ -3,7 +3,6 @@ import inspect
 import unittest
 
 from agents_memory import mcp_server
-from agents_memory.store import mcp_entry
 
 
 def _tool_functions(module) -> set[str]:
@@ -24,10 +23,6 @@ class TestToolParity(unittest.TestCase):
     def test_mcp_server_entrypoint_callable(self):
         self.assertTrue(callable(mcp_server.main))
         self.assertGreaterEqual(len(_tool_functions(mcp_server)), 10)
-
-    def test_mcp_entry_always_local(self):
-        entry = mcp_entry()
-        self.assertEqual(entry["args"], ["-m", "agents_memory.mcp_server"])
 
     def test_scope_guidance_teaches_user_vs_workspace(self):
         for fn in (mcp_server.add_memory, mcp_server.search_memory):

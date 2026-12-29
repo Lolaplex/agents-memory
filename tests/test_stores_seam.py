@@ -7,7 +7,6 @@ from unittest.mock import patch
 from agents_memory import store as memory_store_mod
 from agents_memory.stores.registry import list_stores
 from agents_memory.stores.repo_docs import RepoDocsStore
-from agents_memory.stores.search import search_stores
 from agents_memory.stores.traces import TracesStore
 
 
@@ -88,25 +87,6 @@ class RegistryAndFanoutTests(unittest.TestCase):
         refusal = [s for s in stores if isinstance(s, dict)]
         self.assertEqual(len(refusal), 1)
         self.assertIn("unknown store kind", refusal[0]["error"])
-
-    def test_search_stores_merges_and_tags(self):
-        repo = Path(self.tmp.name) / "r"
-        (repo / "docs" / "decisions").mkdir(parents=True)
-        (repo / "docs" / "decisions" / "001.md").write_text(
-            "the relay owns wire protocols\n", encoding="utf-8",
-        )
-        (self.mem / "stores.json").write_text(
-            json.dumps({"stores": [{"name": "r", "kind": "repo-docs",
-                                    "path": str(repo)}]}),
-            encoding="utf-8",
-        )
-        with patch("agents_memory.stores.registry._mem_root", return_value=self.mem):
-            out = search_stores("wire protocols")
-        tagged = [h for h in out["hits"] if h.get("store") == "r"]
-        self.assertTrue(tagged)
-        self.assertIn("rrf", out["hits"][0])
-        rows = {r["store"]: r for r in out["stores"]}
-        self.assertIn("r", rows)
 
     def test_unscoped_search_memory_wires_configured_fanout(self):
         repo = Path(self.tmp.name) / "r"

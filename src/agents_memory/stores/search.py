@@ -70,9 +70,7 @@ def _search_adapter(
 
 def _collect_store_rankings(
     query: str,
-    store: str = "",
     limit: int = 20,
-    skip_memory: bool = False,
     *,
     scope: str = "",
     project: str = "",
@@ -86,11 +84,9 @@ def _collect_store_rankings(
         user_visible = user_plane_legally_visible()
     for s in list_stores():
         name = getattr(s, "name", None) or s.get("name", "?")
-        if store and name != store:
-            continue
-        if skip_memory and name in ("memory", "workspace-traces", "workspace-docs"):
+        if name in ("memory", "workspace-traces", "workspace-docs"):
             continue  # these are in the search index
-        if not store and not store_visible(
+        if not store_visible(
             s, scope=scope, project=project, user_visible=user_visible
         ):
             continue
@@ -129,21 +125,9 @@ def extra_store_rankings(
     return _collect_store_rankings(
         query,
         limit=limit,
-        skip_memory=True,
         scope=scope,
         project=project,
         user_visible=user_visible,
         since=since,
         until=until,
     )
-
-
-def search_stores(query: str, store: str = "", limit: int = 20) -> dict[str, Any]:
-    """Search one named store or fan out over all and RRF-merge.
-
-    Returns {"hits": [...], "stores": [per-store status/failure rows]}.
-    Each hit carries ``store`` (which store produced it).
-    """
-    limit = max(1, limit)
-    rankings, rows = _collect_store_rankings(query, store=store, limit=limit)
-    return {"hits": rrf_merge(rankings, limit=limit), "stores": rows}

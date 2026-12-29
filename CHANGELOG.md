@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- One search over memory files, past chats and documents (`agents_memory.find`), behind `search_memory`, `omnisearch` and the CLI. The caller passes `terms`, other wordings also in another language (CLI: `--term`). See decision 003 for the measurements.
+- One search over memory files, past chats and documents (`agents_memory.find`), behind `search_memory`, `omnisearch` and the CLI. The caller passes `terms`, other wordings also in another language (CLI: `--term`). See decision 003 for the measurements. `omnisearch(workspace=…)` searches another workspace than the ambient one.
 - Added ABI conformance fixture `010-search-delete-roundtrip.json` covering add, search, delete, and post-delete absence roundtrip.
 
 ### Changed

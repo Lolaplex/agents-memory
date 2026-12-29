@@ -267,6 +267,19 @@ class TestSoloTurnRouting(UserPlaneCase):
             "workspace FTS rows must never surface in user-scoped search",
         )
 
+    def test_omnisearch_runs_in_the_workspace_it_is_given(self):
+        from agents_workspace import Host
+
+        from agents_memory.omnisearch import omnisearch
+
+        self.setup_solo()
+        other = Host.from_env().create("other", label="Other")
+        (other.memory / "notes").mkdir(parents=True, exist_ok=True)
+        (other.memory / "notes" / "boat.md").write_text("# Boat\n\nlarchhull\n", encoding="utf-8")
+        self.assertEqual(omnisearch("larchhull")["hits"], [])
+        self.assertTrue(omnisearch("larchhull", workspace=other)["hits"])
+        self.assertEqual(omnisearch("larchhull")["hits"], [])
+
     def test_workspace_and_project_scope_never_show_personal_memory(self):
         self.setup_solo()
         for scope in ("workspace", "project"):

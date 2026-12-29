@@ -16,7 +16,7 @@ class AbiConformanceTests(unittest.TestCase):
     def test_reference_fixture_suite_is_green(self):
         report = run_fixture_dir(default_fixture_dir())
         self.assertTrue(report["ok"], report.get("failures"))
-        self.assertGreaterEqual(report["passed"], 9)
+        self.assertGreaterEqual(report["passed"], 10)
         self.assertEqual(report["failed"], 0)
 
     def test_provenance_emission_and_pin_preservation(self):
@@ -76,7 +76,7 @@ class AbiConformanceTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
         self.assertIn('"ok": true', proc.stdout)
-        self.assertIn('"passed": 9', proc.stdout)
+        self.assertIn('"passed": 10', proc.stdout)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,18 @@
+{
+  "name": "search-delete-roundtrip",
+  "tree": {
+    "memory/notes/preferences/editor.md": "# Editor\n\n- Use small diffs.\n",
+    "memory/notes/preferences/terminal.md": "# Terminal\n\n- Prefer dark terminals.\n",
+    "memory/notes/concepts/search.md": "# Search\n\n- Search spans user and project planes.\n"
+  },
+  "steps": [
+    {"op": "assert_file", "path": "notes/preferences/editor.md", "contains": ["Use small diffs"]},
+    {"op": "search", "query": "roundtriptoken", "deny_files": ["user/notes/preferences/roundtrip.md"]},
+    {"op": "add_memory", "text": "roundtriptoken roundtrip fact", "args": {"kind": "preference", "name": "roundtrip"}},
+    {"op": "search", "query": "roundtriptoken", "expect_files": ["user/notes/preferences/roundtrip.md"], "deny_files": ["user/notes/preferences/editor.md", "user/notes/preferences/terminal.md"], "require_hit_keys": ["id", "file", "line", "text", "source", "plane", "provenance"]},
+    {"op": "delete_memory", "id": "user/notes/preferences/roundtrip.md"},
+    {"op": "search", "query": "roundtriptoken", "deny_files": ["user/notes/preferences/roundtrip.md"]},
+    {"op": "assert_missing", "path": "notes/preferences/roundtrip.md"},
+    {"op": "delete_memory", "id": "user/notes/preferences/roundtrip.md", "expect_error_contains": "id must look like"}
+  ]
+}

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added unified incremental per-plane SQLite FTS5 + trigram search engine (`agents_memory.unified_index`) with model-supplied cross-language term expansion and strict user/workspace DB isolation.
 - Added ABI conformance fixture `010-search-delete-roundtrip.json` covering add, search, delete, and post-delete absence roundtrip.
 
 ## [1.5.0] - 2026-12-28

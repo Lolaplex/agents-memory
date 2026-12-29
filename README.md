@@ -41,9 +41,9 @@ Vendors keep chat in product graves (Cursor jsonl, Claude sessions, Antigravity 
 | **Per repo** | `<repo>/.agents/memory/` | facts, ADRs, in-progress work (gitignored) |
 | **Always-on** | `<ws>/rules/` + host `AGENTS.md` | short inject; agents `search_memory` for the rest |
 
-**Search.** `search_memory` tries exact substring first, then FTS5 fill. `get_related` follows explicit frontmatter relations (`refs`, `supersedes`, `same_as`), not cosine similarity. Known project slug → `get_project_memories`.
+**Search.** `search_memory` puts files with the very words first, then files whose words begin alike or share letter triples. The calling model adds other wordings. Known project slug → `get_project_memories`.
 
-**Ingest → staging → distill.** Catalog writes titles and paths to `chats-index.md`. Extract filters user lines into `staging/` (PII, how-tos, dumps dropped). You (or `distill_batch` / `memory-distill`) promote durable facts into typed files. Chat bodies never become memory. Conversation logs belong to [agents-traces](https://github.com/Lolaplex/agents-traces).
+**Ingest → staging → distill.** Catalog writes titles and paths to `chats-index.md`. Extract filters user lines into `staging/` (PII, how-tos, dumps dropped). You (or `distill --batch` / `memory-distill`) promote durable facts into typed files. Chat bodies never become memory. Conversation logs belong to [agents-traces](https://github.com/Lolaplex/agents-traces).
 
 **Secrets.** Library, CLI, and MCP writes replace tokens, authorization credentials, key=value secrets, and PEM blocks with `[redacted]` before disk. Extra patterns are config (`redact.json` or `AGENTS_MEMORY_REDACT_PATTERNS`). See [`abi/HYGIENE.md`](abi/HYGIENE.md).
 
@@ -99,14 +99,10 @@ Primary surface. Agents talk to the vault here — not via scraping CLI help.
 | Tool | What it does |
 | :--- | :--- |
 | `search_memory` | Exact substring, then FTS5 fill. Not chat graves. Known slug → `get_project_memories`. |
-| `get_related` | Follow frontmatter `refs` / `supersedes` / `same_as` from a hit id |
-| `memory_zoom` | Hierarchical zoom tree: root → domain → file → section/bullet |
-| `detect_import_sources` | Read-only local AI memory/chat import-source discovery |
 | `add_memory` | File a typed fact; verified write receipt; auto-syncs inject |
 | `read_memory_file` / `write_memory_file` | Raw file by id (`user/USER.md`, `project/<slug>/…`). Writes return a verified receipt |
 | `get_project_memories` | One slug’s in-tree memory (call when opening a repo) |
-| `list_projects` / `inventory_projects` / `register_project` / `ignore_project` | Project map |
-| `get_staging_inbox` / `distill_batch` / `auto_distill` | Staging → typed memory |
+| `list_projects` / `register_project` | Project map |
 | `delete_memory` | Drop a search hit by id |
 | `sync_local_agents_md` | Rewrite always-on inject |
 | `propose_rule` | Propose a hard rule into staging (the user applies it) |
@@ -127,14 +123,12 @@ Ops / install / batch. Humans and agents rarely need the vault CRUD verbs — th
 |---------|---------|
 | `agents-memory sync [--init] [--push]` | Always-on inject, first-run scaffold, optional mirror push |
 | `agents-memory inventory [--register …] [--repair-moved]` | Disk vs `PROJECTS.md`; register or fix moved clones |
-| `agents-memory search` / `add` / `read` / `write` / `delete` / `related` / `zoom` | MCP vault mirrors (scripts / no-MCP hosts) |
+| `agents-memory search` / `add` / `read` / `write` / `delete` | MCP vault mirrors (scripts / no-MCP hosts) |
 | `agents-memory ingest detect\|catalog\|extract\|status` | Read-only import-source discovery, chat catalog, and staging extract |
-| `agents-memory distill [--auto]` | Staging inbox / noise pass |
+| `agents-memory distill [--auto\|--json\|--batch]` | Staging inbox: look, triage, read all, file all |
 | `agents-memory context [--project X] [--format md\|json]` | Rendered hard rules |
 | `agents-memory rules show\|add\|edit\|remove\|set\|check` | Edit hard rules (budgeted) |
 | `agents-memory check` | Mechanical store health (no LLM) |
-| `agents-memory rebuild-index` | Rebuild disposable FTS5 cache (MCP start already rebuilds) |
-| `agents-memory serve` / `web` | Local viewer / static HTML export |
 | `agents-memory reset --yes` | Clear local caches / temp state |
 | `agents-memory mcp` | stdio MCP clerk |
 

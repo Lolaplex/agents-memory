@@ -55,26 +55,7 @@ MCP and CLI print the legacy line, then one JSON object with those fields plus `
 
 ### `propose_rule(rule, project="")`
 
-Append one hard-rule proposal (one imperative line) to `staging/rule-proposals.md` as `[rule @ global]` or `[rule @ project:<slug>]`. It shows up in `get_staging_inbox`; `auto_distill` leaves it alone. The rule files are never written by this tool. The user applies a proposal with `agents-memory rules add` (which also removes the staged bullet).
-
-### `get_staging_inbox(project="", limit=20)`
-
-Return un-distilled staging bullets **grouped by source file** (ingest id, project staging, or user inbox).
-JSON shape: `{ "total", "shown", "groups": [{ "source", "file", "ingest_id", "project", "bullets": [...] }] }`.
-Each bullet includes `source_path` for `distill_batch`.
-
-### `distill_batch(items_json)`
-
-Batch promote or discard staging bullets. JSON array of objects:
-
-- Promote: `{ "bullet", "kind", "name", "project?", "collection?", "source_path?" }`
-- Discard: `{ "bullet", "discard": true, "source_path?" }`
-
-Returns `{ promoted, discarded, remaining_staging_count, errors }`. Auto-syncs after batch.
-
-### `auto_distill(limit=50, discard_noise=true)`
-
-Automatically triage staging inbox: discards obvious chat chatter/questions/noise and categorizes standard preferences/facts. Auto-syncs.
+Append one hard-rule proposal (one imperative line) to `staging/rule-proposals.md` as `[rule @ global]` or `[rule @ project:<slug>]`. It shows up in the staging inbox (CLI `distill`); `distill --auto` leaves it alone. The rule files are never written by this tool. The user applies a proposal with `agents-memory rules add` (which also removes the staged bullet).
 
 ### `get_project_memories(project, max_tokens=6000)`
 
@@ -90,55 +71,13 @@ Uses shift-tolerant content-hash matching if prior deletions moved line position
 
 List rows from `PROJECTS.md` (slug, path, role, stack, status).
 
-### `inventory_projects()`
-
-Compare `scan.json` roots to `PROJECTS.md`. JSON: unknown folders, missing paths, etc.
-
 ### `register_project(slug, path, role="", stack="", status="")`
 
 Add or update `PROJECTS.md`, create `<repo>/.agents/memory/` tree, write project link, inject AGENTS/CLAUDE, sync.
 
-### `ignore_project(slug)`
-
-Add slug to `scan.json` `ignore_slugs` so inventory skips it.
-
 ### `sync_local_agents_md(project_folder_path="", project_slug="")`
 
 Rewrite always-on injection (your Agent hosts, `~/.agents/`, registered repo `.agents/`). Optional single-repo inject by path or slug.
-
-### `get_related(memory_id, limit=5)`
-
-Follow explicit frontmatter relations (`refs`, `supersedes`, `same_as`, `at_project`) from a `search_memory` hit id.
-
-### `detect_import_sources(home_dir="", extra_roots=[])`
-
-Read-only discovery of local AI memory and chat-history import sources. Probes standard Cursor, Claude Code, Antigravity, VS Code/Copilot, Codex, and ChatGPT-export locations across Windows, macOS, and Linux home/application-data layouts. Detection uses directory iteration plus `stat` metadata only: import files are never opened or parsed, content and secrets are never exposed, and no files or caches are written.
-
-Returns a JSON list in fixed source order. Each row has `source`, `label`, `available`, `path`, `item_count`, `total_bytes`, `estimated_chats`, and `sample_files` (at most five artifact paths). `path` is the first probe root containing artifacts, or the first candidate root when unavailable. `item_count` counts importable artifact files; `estimated_chats` is a conservative metadata-only estimate. `home_dir` isolates probing to one user tree; `extra_roots` adds folders scanned recursively for ChatGPT `conversations*.json` exports.
-
-### `memory_zoom(node_id="root", depth=1, query="", output_format="json")`
-
-Read-only hierarchical zoom over the active memory root: root summary → domain/category → file/topic → section/bullet. Node ids are `root`, `domain:<name>`, `file:<relative-path>`, `section:<relative-path>#<heading>`, and `bullet:<relative-path>:<line>`. File nodes carry title, one-line summary, and line count; section/bullet nodes carry exact `<file_id>:<line>` refs. `depth` controls descendant expansion, `query` filters descendants case-insensitively, and `output_format` is `json` or `markdown`. Unknown node ids and path traversal fail loudly.
-
-### `omnisearch(query, planes=None, limit=20, project="")`
-
-Read-only unified cross-plane search. Available planes are `memory` (the existing exact + FTS/hybrid memory retrieval), `tree` (matching domain/file/section nodes from the hierarchical memory tree), `traces` (fast substring/token matching over local `<ws>/traces/*.jsonl`), and `docs` (fast markdown-section matching over `<ws>/docs/**/*.md`, using `agents_docs` when installed). Omitting `planes` searches all available planes; missing trace/docs directories are skipped cleanly. `project` scopes the memory plane like `search_memory`.
-
-Each plane contributes a ranked lane. Lanes fuse with reciprocal rank fusion (`k=60`) into one JSON result:
-
-```json
-{
-  "ok": true,
-  "query": "needle",
-  "planes_searched": ["memory", "tree", "traces", "docs"],
-  "total": 4,
-  "hits": [
-    {"plane": "memory", "id": "user/notes/x.md:3#abcdef12", "title": "x", "snippet": "needle", "score": 0.01639344, "ref": "user/notes/x.md:3"}
-  ]
-}
-```
-
-Every hit has the uniform shape `plane`, `id`, `title`, `snippet`, `score`, `ref`. Empty or whitespace-only queries return `ok: true`, an empty `planes_searched` list, `total: 0`, and no hits.
 
 ## Hard rules
 
@@ -153,9 +92,10 @@ Source: `rules/HARD.md` in the user store (global) and `projects/<slug>/RULES.md
 
 ## Related surfaces (not this MCP)
 
-- **CLI vault CRUD**: `search` / `add` / `read` / `write` / `delete` / `related` mirror these tools for humans and scripts.
+- **CLI vault CRUD**: `search` / `add` / `read` / `write` / `delete` mirror these tools for humans and scripts.
 - **Ingest** (`detect` / `catalog` / `extract` / `status`): CLI `python -m agents_memory ingest`. Chat graves stay on the workstation.
-- **Index rebuild**: CLI `python -m agents_memory rebuild-index` (MCP start already rebuilds).
+- **Staging**: CLI `distill` (peek), `--auto` (triage the obvious), `--json` (everything), `--batch` (a JSON list on stdin: `{bullet, kind, name, project?, collection?, source_path?}` files one, `{bullet, discard: true, source_path?}` drops one).
+- **Inventory**: CLI `inventory` (`--register`, `--ignore`).
 - **Session reads** (`session_snap` / `session_grep` / `session_tail`): [agents-traces](https://github.com/Lolaplex/agents-traces).
 - **Cloud mirror**: moved to the `agents-sync` package (`connect` / `status` / `sync` / `push` / `pull` / `serve`). MCP tools still read and write **local** markdown; the bundle is push/pull only.
 
@@ -164,4 +104,3 @@ Source: `rules/HARD.md` in the user store (global) and `projects/<slug>/RULES.md
 - No embedding database as source of truth, no LLM on write (no auto-promote without `kind` + `name`).
 - Optional search indexes must be rebuildable from markdown; markdown wins.
 - This MCP does not scrape product jsonl and does not own conversation bodies.
-- `distill_batch` stays MCP/skill-shaped (JSON batch); CLI only peeks (`distill`) or runs `distill --auto`.

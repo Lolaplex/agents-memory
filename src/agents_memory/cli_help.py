@@ -50,42 +50,6 @@ def _action_spec(action: argparse.Action) -> dict[str, Any] | None:
     return spec
 
 
-def build_zoom_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="agents_memory zoom")
-    parser.add_argument(
-        "node_id",
-        nargs="?",
-        default="root",
-        help="root, domain:<name>, file:<path>, or section:<path>#<heading>",
-    )
-    parser.add_argument(
-        "--depth", "-d", type=int, default=1, help="descendant levels to include"
-    )
-    parser.add_argument(
-        "--query", "-q", default="", help="case-insensitive substring/token filter"
-    )
-    parser.add_argument(
-        "--json", action="store_true", dest="json_output", help="emit structured JSON"
-    )
-    return parser
-
-
-def build_omnisearch_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="agents_memory omnisearch")
-    parser.add_argument("query", nargs="+", help="search string")
-    parser.add_argument(
-        "--planes",
-        default="",
-        help="comma-separated planes: memory,tree,traces,docs (default all available)",
-    )
-    parser.add_argument("--limit", "-n", type=int, default=20, help="maximum fused hits")
-    parser.add_argument("--project", "-p", default="", help="project slug for the memory plane")
-    parser.add_argument(
-        "--json", action="store_true", dest="json_output", help="emit structured JSON"
-    )
-    return parser
-
-
 def cli_spec(parser: argparse.ArgumentParser, *, name: str, description: str = "") -> dict[str, Any]:
     options: list[dict[str, Any]] = []
     arguments: list[dict[str, Any]] = []
@@ -207,19 +171,6 @@ def full_spec() -> dict[str, Any]:
             "usage": "python -m agents_memory delete MEMORY_ID",
             "aliases": ["rm"],
         },
-        "related": {
-            "description": "Follow frontmatter refs/supersedes/same_as from a hit id.",
-            "usage": "python -m agents_memory related MEMORY_ID [--limit N]",
-            "aliases": ["rels"],
-        },
-        "zoom": {
-            "description": "Zoom through the deterministic hierarchical memory tree.",
-            "usage": "python -m agents_memory zoom [NODE_ID] [--depth N] [--query Q] [--json]",
-        },
-        "omnisearch": {
-            "description": "Unified cross-plane search over memory, tree, traces, and docs with RRF fusion.",
-            "usage": "python -m agents_memory omnisearch QUERY [--planes memory,tree,traces,docs] [--limit N] [--project SLUG] [--json]",
-        },
         "context": {
             "description": "Print the rendered hard rules block (global plus optional project overlay). Same renderer as MCP instructions and injection.",
             "usage": "python -m agents_memory context [--project SLUG] [--format md|json]",
@@ -233,8 +184,8 @@ def full_spec() -> dict[str, Any]:
             "usage": "python -m agents_memory skills {list,enable,disable}",
         },
         "distill": {
-            "description": "Peek staging inbox, or auto_distill with --auto.",
-            "usage": "python -m agents_memory distill [--auto]",
+            "description": "Peek staging inbox, triage the obvious (--auto), or read (--json) and file (--batch, JSON list on stdin) all of it.",
+            "usage": "python -m agents_memory distill [--auto|--json|--batch]",
         },
         "ingest": {
             "description": "Detect import sources, catalog references, extract to staging, status. Distill via MCP/CLI distill.",
@@ -248,19 +199,6 @@ def full_spec() -> dict[str, Any]:
         "check": {
             "description": "Mechanical store health checks (read-only, zero AI).",
             "usage": "python -m agents_memory check",
-        },
-        "rebuild-index": {
-            "description": "Rebuild disposable FTS5 cache (markdown stays source of truth).",
-            "usage": "python -m agents_memory rebuild-index",
-            "aliases": ["index"],
-        },
-        "serve": {
-            "description": "Start local memory browser (default port 8765).",
-            "usage": "python -m agents_memory serve [PORT]",
-        },
-        "web": {
-            "description": "Export static HTML website of the vault.",
-            "usage": "python -m agents_memory web [DIR]",
         },
         "reset": {
             "description": "Clear local memory caches and temporary state (requires --yes).",
@@ -303,20 +241,6 @@ def full_spec() -> dict[str, Any]:
 
     from .rules_cli import build_context_parser, build_rules_parser
 
-    commands["zoom"].update(
-        {
-            k: v
-            for k, v in cli_spec(build_zoom_parser(), name="zoom").items()
-            if k in ("options", "arguments")
-        }
-    )
-    commands["omnisearch"].update(
-        {
-            k: v
-            for k, v in cli_spec(build_omnisearch_parser(), name="omnisearch").items()
-            if k in ("options", "arguments")
-        }
-    )
     commands["context"].update(
         {k: v for k, v in cli_spec(build_context_parser(), name="context").items() if k in ("options", "arguments")}
     )

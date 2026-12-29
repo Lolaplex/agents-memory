@@ -142,17 +142,6 @@ class ImportDetectTests(unittest.TestCase):
             self.assertTrue(cli_by_source["chatgpt_export"]["available"])
             self.assertEqual(cli_by_source["chatgpt_export"]["sample_files"], [str(export)])
 
-            self.assertIn("detect_import_sources", getattr(mcp_server.mcp, "_tools", {}))
-            mcp_rows = json.loads(
-                mcp_server.detect_import_sources(
-                    home_dir=str(home), extra_roots=[str(extra)]
-                )
-            )
-            mcp_by_source = {row["source"]: row for row in mcp_rows}
-            self.assertTrue(mcp_by_source["claude_code"]["available"])
-            self.assertTrue(mcp_by_source["chatgpt_export"]["available"])
-            self.assertEqual(mcp_by_source["chatgpt_export"]["total_bytes"], len(b"export"))
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,7 +12,7 @@ if _SRC not in sys.path:
 
 from agents_workspace import Host
 
-from agents_memory import index, store
+from agents_memory import store
 
 
 def _ws_env(host: Path, ws_id: str) -> dict:
@@ -62,25 +62,25 @@ class WorkspaceIsolationTests(unittest.TestCase):
 
         with patch.dict(os.environ, _ws_env(host, "wa"), clear=False):
             store.add_memory("alpha index content", kind="note", name="idx-wa")
-            index.rebuild_index()
-            fts_a = index.FTS_DB
+            store.search_memory("fill the index")
+            fts_a = store.USER_MEMORY / ".index" / "search.sqlite"
             self.assertTrue(fts_a.is_file())
             self.assertIn("wa", str(fts_a))
 
         with patch.dict(os.environ, _ws_env(host, "wb"), clear=False):
             store.add_memory("beta index content", kind="note", name="idx-wb")
-            index.rebuild_index()
-            fts_b = index.FTS_DB
+            store.search_memory("fill the index")
+            fts_b = store.USER_MEMORY / ".index" / "search.sqlite"
             self.assertTrue(fts_b.is_file())
             self.assertIn("wb", str(fts_b))
             self.assertNotEqual(fts_a, fts_b)
-            hits_b = index.search_hybrid("beta index content")
+            hits_b = store.search_memory("beta index content")
             self.assertTrue(hits_b)
 
         with patch.dict(os.environ, _ws_env(host, "wa"), clear=False):
-            hits_a = index.search_hybrid("index content")
+            hits_a = store.search_memory("index content")
             self.assertTrue(hits_a)
-            self.assertFalse(any("idx-wb" in h["id"] for h in hits_a))
+            self.assertFalse(any("idx-wb" in h["file"] for h in hits_a))
 
     def test_workspace_change_rewrites_paths_without_reimport(self) -> None:
         tmp = tempfile.TemporaryDirectory()

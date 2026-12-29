@@ -11,11 +11,11 @@ Chat and brain stores stay on disk in product folders. Ingest turns them into **
 | **Detect** | `python -m agents_memory ingest detect [--json]` | Read-only source availability/count report | Nothing written |
 | **Catalog** | `python -m agents_memory ingest catalog` | `chats-index.md` + `entities/chat-source-<id>.md` | Delete cards; rebuild index |
 | **Extract** | `python -m agents_memory ingest extract [--source ID]` | `staging/ingest/<id>/captured.md` | Delete staging file |
-| **Distill** | MCP `distill_batch` / `auto_distill` / skill `memory-distill` | Typed markdown in `concepts/`, `notes/`, etc. | Edit or delete memory file |
+| **Distill** | CLI `distill` / skill `memory-distill` | Typed markdown in `concepts/`, `notes/`, etc. | Edit or delete memory file |
 
 Run both catalog and extract: `python -m agents_memory ingest run`. Status: `python -m agents_memory ingest status` → `ingest/state.json` plus staging nag. Discovery: `python -m agents_memory ingest detect [--json]` probes well-known local AI-tool locations read-only (directory metadata only, zero writes, no transcript-content reads) and reports source availability, artifact counts, byte sizes, estimated chats, and sample files.
 
-Distill is intentional human/agent work — no auto-promotion to memory. Use `get_staging_inbox` (grouped by source) then `distill_batch` with `source_path` on each item.
+Distill is intentional human/agent work — no auto-promotion to memory. Use `distill --json` (grouped by source) then `distill --batch` with `source_path` on each item.
 
 **Remote mode:** catalog + extract run on the workstation (chat graves are local); writes auto-push the mirror bundle. Distill runs locally. A noise pass may discard obvious staging noise after extract; leftover bullets still need `distill_batch`. Multi-device sync is `agents-sync`.
 
@@ -38,7 +38,7 @@ Same rules for **every** configured path in `ingest.json` — Cursor transcripts
 |-------|----------------------------------|--------------------|
 | **Catalog** | `chats-index.md` rows + `entities/chat-source-<id>.md` — **title hints and paths only** | Full jsonl, export shards, brain folders, message sidecars |
 | **Extract** | Filtered **bullets** in `staging/ingest/<id>/captured.md` (revertible inbox, capped per run) | Everything else in the product store |
-| **Distill** | Typed markdown (`concepts/`, `notes/`, `decisions/`, …) only when you call `distill_batch` / `add_memory` | Staging bullet removed after promote; archives untouched |
+| **Distill** | Typed markdown (`concepts/`, `notes/`, `decisions/`, …) only when you call `distill --batch` / `add_memory` | Staging bullet removed after promote; archives untouched |
 
 **Never (any source):**
 
@@ -165,9 +165,9 @@ Per-source `"extract_max_bullets"` overrides the global cap.
 
 ## CLI and MCP
 
-Detect, catalog, and extract are **CLI** (`python -m agents_memory ingest detect|catalog|extract|status`). Catalog/extract are not MCP tools; `detect_import_sources` is additionally exposed as a read-only MCP discovery tool.
+Detect, catalog, and extract are **CLI** (`python -m agents_memory ingest detect|catalog|extract|status`). None of them is an MCP tool.
 
-Distill stays on MCP: `get_staging_inbox`, `distill_batch`, `auto_distill` (see [`MCP.md`](MCP.md)).
+Distill is CLI too: `distill --json`, `--batch`, `--auto` (see [`MCP.md`](MCP.md)).
 
 ## Filters (extract)
 

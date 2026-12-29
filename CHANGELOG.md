@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- One index, one search. The second index (`fts.sqlite`, `index.py`), the memory tree (`zoom`), the local viewer (`serve`, `web`), `related`, `rebuild-index` and the retrieval bench are gone. An old index is deleted at the next search.
+- Nine MCP tools that nobody called: `auto_distill`, `get_staging_inbox`, `distill_batch`, `inventory_projects`, `ignore_project`, `get_related`, `detect_import_sources`, `memory_zoom`, `omnisearch`. The commands `distill`, `inventory` and `ingest detect` do their work.
+
+### Added
+- `distill --json` prints the whole staging inbox, `distill --batch` files or drops bullets from a JSON list.
+
+### Fixed
+- The exact lane finds whole words only. "hi" was found in "this" and "history".
+
 ### Added
 - One search over memory files, past chats and documents (`agents_memory.find`), behind `search_memory`, `omnisearch` and the CLI. The caller passes `terms`, other wordings also in another language (CLI: `--term`). See decision 003 for the measurements. `omnisearch(workspace=…)` searches another workspace than the ambient one.
 - Added ABI conformance fixture `010-search-delete-roundtrip.json` covering add, search, delete, and post-delete absence roundtrip.

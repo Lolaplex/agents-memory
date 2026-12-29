@@ -12,7 +12,7 @@ _SRC = str(Path(__file__).resolve().parent.parent / "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
-from agents_memory import index, store
+from agents_memory import store
 
 
 class TraversalTests(unittest.TestCase):
@@ -143,13 +143,10 @@ class IndexFreshnessTests(unittest.TestCase):
             encoding="utf-8",
         )
         self.index_dir = self.user / ".index"
-        self.fts = self.index_dir / "fts.sqlite"
+        self.fts = self.index_dir / "search.sqlite"
         self.patches = [
             patch.object(store, "USER_MEMORY", self.user),
             patch.object(store, "PROJECTS_MD", self.projects_md),
-            patch.object(index, "USER_MEMORY", self.user),
-            patch.object(index, "INDEX_DIR", self.index_dir),
-            patch.object(index, "FTS_DB", self.fts),
         ]
         for p in self.patches:
             p.start()
@@ -161,29 +158,27 @@ class IndexFreshnessTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _ids(self) -> set:
-        hits = index.search_hybrid("canary-term")
-        return {h["id"] for h in hits}
+        hits = store.search_memory("canary-term")
+        return {h["file"] for h in hits}
 
     def _row_ids(self) -> set:
         import sqlite3
         conn = sqlite3.connect(str(self.fts))
         try:
-            return {r[0] for r in conn.execute("SELECT id FROM documents_fts")}
+            return {r[0] for r in conn.execute("SELECT file FROM parts")}
         finally:
             conn.close()
 
     def test_add_upserts_row_without_rebuild(self) -> None:
-        index.rebuild_index(db_path=self.fts)
+        store.search_memory("fill the index")
         store.add_memory("a canary-term fact", kind="concept", name="can",
                          auto_sync=False)
         self.assertIn("user/concepts/can.md", self._ids())
-        rel = index.get_related("user/concepts/can.md", db_path=self.fts)
-        self.assertEqual(rel["id"], "user/concepts/can.md")
 
     def test_write_memory_file_refreshes_row(self) -> None:
         store.write_memory_file("user/notes/w.md", "# W\n\n- canary-term\n",
                                 auto_sync=False)
-        index.rebuild_index(db_path=self.fts)
+        store.search_memory("fill the index")
         store.write_memory_file("user/notes/w.md", "# W\n\n- other\n",
                                 auto_sync=False)
         self.assertNotIn("user/notes/w.md", self._ids())
@@ -193,18 +188,10 @@ class IndexFreshnessTests(unittest.TestCase):
                                 "# D\n\n- canary-term\n", auto_sync=False)
         store.write_memory_file("user/notes/keeper.md",
                                 "# K\n\n- canary-term\n", auto_sync=False)
-        index.rebuild_index(db_path=self.fts)
+        store.search_memory("fill the index")
         self.assertIn("user/notes/doomed.md", self._ids())
-        rel = index.get_related("user/notes/keeper.md", db_path=self.fts)
-        self.assertTrue(
-            any(d["id"] == "user/notes/doomed.md"
-                for d in rel["related_documents"]))
         store.delete_memory_file("user/notes/doomed.md", auto_sync=False)
         self.assertNotIn("user/notes/doomed.md", self._ids())
-        rel = index.get_related("user/notes/keeper.md", db_path=self.fts)
-        self.assertFalse(
-            any(d["id"] == "user/notes/doomed.md"
-                for d in rel["related_documents"]))
         self.assertFalse(
             any(h["file"] == "user/notes/doomed.md"
                 for h in store.search_memory("canary-term")))
@@ -214,7 +201,7 @@ class IndexFreshnessTests(unittest.TestCase):
             "user/notes/lines.md",
             "# L\n\n- canary-term alpha\n- stay beta\n",
             auto_sync=False)
-        index.rebuild_index(db_path=self.fts)
+        store.search_memory("fill the index")
         store.delete_memory("user/notes/lines.md:3", auto_sync=False)
         self.assertNotIn("user/notes/lines.md", self._ids())
 
@@ -230,7 +217,7 @@ class IndexFreshnessTests(unittest.TestCase):
         store.write_memory_file("user/notes/new.md",
                                 "# New\n\n- canary-term\n", auto_sync=False)
         self.assertFalse(self.fts.exists())
-        hits = {h["id"] for h in index.search_hybrid(
+        hits = {h["file"] for h in store.search_memory(
             "canary-term", limit=100)}
         expected = {f"user/notes/n{i}.md" for i in range(25)}
         expected.add("user/notes/new.md")
@@ -241,10 +228,10 @@ class IndexFreshnessTests(unittest.TestCase):
         mem.mkdir(parents=True)
         f = mem / "facts.md"
         f.write_text("# F\n\n- canary-term\n", encoding="utf-8")
-        index.rebuild_index(db_path=self.fts)
-        index.upsert_document(f, db_path=self.fts)
+        store.search_memory("fill the index")
         self.assertIn("project/foo/facts.md", self._row_ids())
         store.delete_memory_file("project/foo/facts.md", auto_sync=False)
+        store.search_memory("anything", project="foo")
         self.assertNotIn("project/foo/facts.md", self._row_ids())
 
 

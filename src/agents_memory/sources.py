@@ -12,7 +12,7 @@ without extra syscalls.
 
 Freshness contract: ``AGENTS_MEMORY_CORPUS_TTL`` seconds (default 2.0) bounds
 how stale the snapshot can be for files edited *outside* this process; writes
-through ``_persist_memory_file`` / ``_index_remove`` invalidate immediately.
+through ``_persist_memory_file`` and deletes invalidate immediately.
 Reads always see file content at least as fresh as the snapshot.
 """
 

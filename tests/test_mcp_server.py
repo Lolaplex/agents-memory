@@ -1,7 +1,9 @@
+import io
 import json
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -9,6 +11,7 @@ _SRC = str(Path(__file__).resolve().parent.parent / "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
+import agents_memory.__main__
 from agents_memory import mcp_server, store
 
 
@@ -58,15 +61,6 @@ class MCPServerTests(unittest.TestCase):
         out = mcp_server.list_projects()
         self.assertIn("No projects in PROJECTS.md", out)
 
-    def test_inventory_projects(self):
-        res_str = mcp_server.inventory_projects()
-        res = json.loads(res_str)
-        self.assertIn("tracked", res)
-        self.assertIn("unknown", res)
-        self.assertIn("missing", res)
-        self.assertEqual(len(res["tracked"]), 1)
-        self.assertEqual(res["tracked"][0]["slug"], "demo")
-
     def test_add_and_search_memory(self):
         store.clear_memory_cache()
         add_res = mcp_server.add_memory(
@@ -98,7 +92,7 @@ class MCPServerTests(unittest.TestCase):
         res = mcp_server.add_memory("dangling fact without kind or project")
         self.assertIn("Error saving memory:", res)
 
-    def test_get_staging_inbox_and_distill_batch(self):
+    def test_staging_is_read_and_filed_from_the_command_line(self):
         staging = self.user / "staging"
         staging.mkdir(parents=True, exist_ok=True)
         (staging / "captured.md").write_text(
@@ -106,8 +100,13 @@ class MCPServerTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        inbox_str = mcp_server.get_staging_inbox()
-        inbox = json.loads(inbox_str)
+        def distill(*args, stdin=""):
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()), patch("sys.stdin", io.StringIO(stdin)):
+                code = agents_memory.__main__.main(["distill", *args])
+            return code, out.getvalue()
+
+        inbox = json.loads(distill("--json")[1])
         self.assertEqual(inbox["total"], 2)
         self.assertGreaterEqual(len(inbox["groups"]), 1)
 
@@ -124,23 +123,17 @@ class MCPServerTests(unittest.TestCase):
                 "source_path": "user/staging/captured.md",
             },
         ]
-        res_str = mcp_server.distill_batch(json.dumps(batch_payload))
-        res = json.loads(res_str)
+        code, printed = distill("--batch", stdin=json.dumps(batch_payload))
+        self.assertEqual(code, 0)
+        res = json.loads(printed)
         self.assertEqual(res["promoted"], 1)
         self.assertEqual(res["discarded"], 1)
         self.assertEqual(res["remaining_staging_count"], 0)
         self.assertEqual(res["errors"], [])
 
         # Verify staging file is now clean
-        inbox_after = mcp_server.get_staging_inbox()
-        self.assertEqual(inbox_after, "Staging inbox is empty (all caught up).")
-
-    def test_distill_batch_invalid_input(self):
-        res = mcp_server.distill_batch("invalid json")
-        self.assertIn("Error in distill_batch:", res)
-
-        res_not_list = mcp_server.distill_batch(json.dumps({"bullet": "foo"}))
-        self.assertIn("Error: expected a JSON list of items", res_not_list)
+        self.assertEqual(json.loads(distill("--json")[1])["total"], 0)
+        self.assertEqual(distill("--batch", stdin="no json")[0], 1)
 
     def test_get_project_memories(self):
         # Create in-tree project memory
@@ -168,12 +161,6 @@ class MCPServerTests(unittest.TestCase):
     def test_delete_memory_invalid(self):
         res = mcp_server.delete_memory("bad_id_without_colon")
         self.assertIn("Error deleting memory:", res)
-
-    def test_ignore_project(self):
-        res = mcp_server.ignore_project("junk-repo")
-        self.assertIn("Ignored slug 'junk-repo'", res)
-        scan = json.loads(self.scan_json.read_text(encoding="utf-8"))
-        self.assertIn("junk-repo", scan.get("ignore_slugs", []))
 
     def test_register_project(self):
         new_repo = self.root / "new-app"

@@ -141,7 +141,6 @@ class CheckRunnerTests(unittest.TestCase):
             check.check_duplicates(),
             check.check_near_duplicate_slugs(),
             check.check_stubs(),
-            check.check_index_stale(),
             check.check_frontmatter_schema(),
             check.check_dangling_refs(),
         ]]
@@ -152,7 +151,6 @@ class CheckRunnerTests(unittest.TestCase):
                 "duplicate-notes",
                 "near-duplicate-slugs",
                 "stub-notes",
-                "index-stale",
                 "frontmatter-schema",
                 "dangling-refs",
             ],

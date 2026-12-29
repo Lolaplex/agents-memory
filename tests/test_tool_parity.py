@@ -23,7 +23,7 @@ def _tool_functions(module) -> set[str]:
 class TestToolParity(unittest.TestCase):
     def test_mcp_server_entrypoint_callable(self):
         self.assertTrue(callable(mcp_server.main))
-        self.assertGreater(len(_tool_functions(mcp_server)), 10)
+        self.assertGreaterEqual(len(_tool_functions(mcp_server)), 10)
 
     def test_mcp_entry_always_local(self):
         entry = mcp_entry()

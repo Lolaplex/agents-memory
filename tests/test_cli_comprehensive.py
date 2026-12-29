@@ -59,7 +59,6 @@ class CLIComprehensiveTests(unittest.TestCase):
         self.assertIn("search", res.stdout)
         self.assertIn("write", res.stdout)
         self.assertIn("delete", res.stdout)
-        self.assertIn("related", res.stdout)
 
     def test_unknown_command(self):
         res = self._run_cli("unknown_command_xyz", check=False)
@@ -146,9 +145,6 @@ class CLIComprehensiveTests(unittest.TestCase):
         self.assertEqual(res.returncode, 2)
         self.assertIn("usage: python -m agents_memory delete", res.stderr)
 
-    def test_related_requires_id(self):
-        res = self._run_cli("related", check=False)
-        self.assertEqual(res.returncode, 2)
 
     def test_extract_openai_deprecation_notice(self):
         res = self._run_cli("extract-openai", "--help", check=False)

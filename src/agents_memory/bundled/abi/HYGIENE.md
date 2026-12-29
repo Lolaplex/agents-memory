@@ -178,10 +178,10 @@ never rewritten merely to inject provenance.
 | `on_trail` | Sequential progression step |
 
 Named check ids for the harness: `staging-leftovers`, `duplicate-notes`,
-`near-duplicate-slugs`, `stub-notes`, `index-stale`, `frontmatter-schema`,
+`near-duplicate-slugs`, `stub-notes`, `frontmatter-schema`,
 `dangling-refs`.
 
-Explicit typed edges take precedence over similarity ranking. The index may surface related files, but the frontmatter is the ground truth.
+Explicit typed edges take precedence over similarity ranking. The search may surface related files, but the frontmatter is the ground truth.
 
 ### Survey pointer convention
 

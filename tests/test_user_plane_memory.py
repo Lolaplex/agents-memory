@@ -339,7 +339,6 @@ class TestSoloTurnRouting(UserPlaneCase):
         copying private user content into the workspace tree."""
         import sqlite3
 
-        import agents_memory.index as index_mod
 
         user, ws = self.setup_solo()
         (user.memory / "notes").mkdir(parents=True, exist_ok=True)
@@ -351,23 +350,20 @@ class TestSoloTurnRouting(UserPlaneCase):
             "# Workspace FTS\n\nwsxyzzy-alpha line one\nwsbeta-wotsit line two\n",
             encoding="utf-8",
         )
-        res = index_mod.rebuild_index()
-        ms = memory_store()
-        self.assertEqual(ms.index_dir, user.memory / ".index")
-        self.assertEqual(Path(res["db_path"]), ms.index_dir / "fts.sqlite")
-        user_db = user.memory / ".index" / "fts.sqlite"
-        ws_db = ws.memory / ".index" / "fts.sqlite"
+        search_memory("fill the index", scope="all")
+        user_db = user.memory / ".index" / "search.sqlite"
+        ws_db = ws.memory / ".index" / "search.sqlite"
         self.assertTrue(user_db.is_file())
         self.assertTrue(ws_db.is_file())
 
         conn = sqlite3.connect(str(user_db))
         try:
-            user_rows = list(conn.execute("SELECT id, content FROM documents"))
+            user_rows = list(conn.execute("SELECT file, text FROM parts"))
         finally:
             conn.close()
         conn = sqlite3.connect(str(ws_db))
         try:
-            ws_rows = list(conn.execute("SELECT id, content FROM documents"))
+            ws_rows = list(conn.execute("SELECT file, text FROM parts"))
         finally:
             conn.close()
         self.assertTrue(user_rows)
@@ -655,13 +651,10 @@ class TestSharedWorkspaceGate(UserPlaneCase):
         stay in the workspace tree and never contain user-plane content."""
         import sqlite3
 
-        import agents_memory.index as index_mod
 
         user, ws = self.setup_shared()
-        index_mod.rebuild_index()
-        ms = memory_store()
-        self.assertEqual(ms.index_dir, ws.memory / ".index")
-        db = ws.memory / ".index" / "fts.sqlite"
+        search_memory("fill the index")
+        db = ws.memory / ".index" / "search.sqlite"
         self.assertTrue(db.is_file())
         self.assertFalse(
             (user.memory / ".index").exists(),
@@ -669,7 +662,7 @@ class TestSharedWorkspaceGate(UserPlaneCase):
         )
         conn = sqlite3.connect(str(db))
         try:
-            rows = list(conn.execute("SELECT id, content FROM documents"))
+            rows = list(conn.execute("SELECT file, text FROM parts"))
         finally:
             conn.close()
         self.assertTrue(rows, "workspace memory docs should still be indexed")
@@ -785,7 +778,6 @@ class TestSharedActorPlane(UserPlaneCase):
     def test_actor_plane_indexes_are_plane_local_and_isolated(self):
         import sqlite3
 
-        import agents_memory.index as index_mod
 
         alice, bob, ws, env = self.actor_env()
         (alice.memory / "notes").mkdir(parents=True, exist_ok=True)
@@ -803,9 +795,6 @@ class TestSharedActorPlane(UserPlaneCase):
             encoding="utf-8",
         )
         with self.applied_env(env):
-            self.assertEqual(index_mod.default_fts_path(), alice.memory / ".index" / "fts.sqlite")
-            self.assertEqual(index_mod.workspace_fts_path(), ws.memory / ".index" / "fts.sqlite")
-            self.assertTrue(index_mod.has_split_workspace_index())
             hits = search_memory("alicealphaqq alicebetaqq", scope="user")
             self.assertIn("user/notes/actorfts.md", [str(h["file"]) for h in hits])
             ws_hits = search_memory("wsalphaqq wsbetaqq", scope="workspace")
@@ -917,7 +906,6 @@ class TestSharedActorPlane(UserPlaneCase):
             self.skipTest(f"directory link unavailable: {exc}")
 
     def test_reparse_links_never_leak_into_memory_staging_index_or_catalog_scans(self):
-        from agents_memory import index as index_mod
         from agents_memory.ingest_catalog import claude_rows, copilot_rows
         from agents_memory.walksafe import _is_link_or_reparse
 
@@ -961,13 +949,13 @@ class TestSharedActorPlane(UserPlaneCase):
             self.assertFalse(any("secret.md" in str(p) for p in staging_paths))
             hits = search_memory("junction-memory-secret", scope="workspace")
             self.assertFalse(any("junction-memory-secret" in h["text"] for h in hits))
-            index_mod.rebuild_index()
-            db = ws.memory / ".index" / "fts.sqlite"
+            search_memory("fill the index")
+            db = ws.memory / ".index" / "search.sqlite"
             import sqlite3
 
             conn = sqlite3.connect(str(db))
             try:
-                blob = "\n".join(r[0] for r in conn.execute("SELECT content FROM documents"))
+                blob = "\n".join(r[0] for r in conn.execute("SELECT text FROM parts"))
             finally:
                 conn.close()
             self.assertNotIn("junction-memory-secret", blob)

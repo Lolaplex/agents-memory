@@ -44,6 +44,7 @@ class RulesStoreCase(unittest.TestCase):
             patch.object(store, "USER_MD", self.user / "USER.md"),
             patch.object(store, "PROJECTS_MD", self.projects_md),
             patch.object(store, "SCAN_JSON", self.user / "scan.json"),
+            patch.object(store, "AGENTS_RULES", self.user / "rules"),
             patch.object(store, "ORPHANS", self.user / "orphans"),
             patch.object(store, "_finish_store_write", lambda: None),
             patch.dict(
@@ -321,7 +322,41 @@ class DeliveryTests(RulesStoreCase):
         rules.DELIVERY.reset()
         self.assertNotIn("<memory_rules", mcp_server.list_projects())
 
+    def test_shim_wire_end_to_end(self) -> None:
+        """Shim-path wire test: same behavioral contract driven through
+        mcp.handle() — only runs when the stdlib shim is active."""
+        low = mcp_server.mcp._mcp_server
+        if hasattr(low, "create_initialization_options"):
+            self.skipTest("SDK path active — covered by test_mcp_session_end_to_end")
+        self.write_global("Rule one.")
+        self.write_overlay("demo", "Demo rule.")
+        rules.refresh_instructions(mcp_server.mcp)
+        global_block = rules.render_rules()
+        demo_block = rules.render_rules("demo", include_global=False)
+
+        def call(name, args):
+            res = mcp_server.mcp.handle({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": name, "arguments": args},
+            })
+            return res["result"]["content"][0]["text"]
+
+        init = mcp_server.mcp.handle({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})
+        instructions = init["result"].get("instructions", "")
+        self.assertIn("- Rule one.", instructions)
+        self.assertIn(rules.SESSION_HINT, instructions)
+        first = call("list_projects", {})
+        self.assertTrue(first.startswith(global_block + "\n\n"))
+        self.assertNotIn("<memory_rules", call("list_projects", {}))
+        demo = call("get_project_memories", {"project": "demo"})
+        self.assertTrue(demo.startswith(demo_block + "\n\n"))
+        self.assertNotIn("- Rule one.", demo)
+        self.assertNotIn("<memory_rules", call("get_project_memories", {"project": "demo"}))
+
     def test_mcp_session_end_to_end(self) -> None:
+        low = mcp_server.mcp._mcp_server
+        if not hasattr(low, "create_initialization_options"):
+            self.skipTest("stdlib shim active — SDK low-level wire test not applicable; see test_shim_wire_end_to_end")
         self.write_global("Rule one.")
         self.write_overlay("demo", "Demo rule.")
         rules.refresh_instructions(mcp_server.mcp)
@@ -410,7 +445,7 @@ class CliTests(unittest.TestCase):
             {
                 "HOME": str(self.home),
                 "USERPROFILE": str(self.home),
-                "AGENTS_HOME": str(self.agents),
+                "AGENTS_HOST_DIR": str(self.agents),
                 "AGENTS_NO_UPDATE_CHECK": "1",
                 "PYTHONPATH": _SRC,
             }
@@ -472,7 +507,7 @@ class CliTests(unittest.TestCase):
         res = self.cli("rules", "set", stdin=over)
         self.assertEqual(res.returncode, 1)
         self.assertIn("Consolidate", res.stderr)
-        self.assertEqual((self.mem / "rules" / "HARD.md").read_text(encoding="utf-8").count("- "), 1)
+        self.assertEqual((self.agents / "rules" / "HARD.md").read_text(encoding="utf-8").count("- "), 1)
 
     def test_help_json_lists_rule_commands(self) -> None:
         spec = json.loads(self.cli("--help-json").stdout)

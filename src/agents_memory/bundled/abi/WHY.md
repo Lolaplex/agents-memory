@@ -22,7 +22,7 @@ It is **not**:
 
 The ABI says it plainly: **no embedding database as source of truth, no LLM on write, markdown wins**; optional indexes must be rebuildable from files ([`MCP.md`](MCP.md)). That is the opposite of most RAG stacks and the opposite of “AI organize my vault.”
 
-RAG and full-text search **compose** with this layout: retrieval over `~/.agents/memory` is a **vehicle through the MCP door** — enrichment for delivery, not ownership of truth. The files on disk remain authoritative; the index is disposable.
+RAG and full-text search **compose** with this layout: retrieval over `<ws>/memory` is a **vehicle through the MCP door** — enrichment for delivery, not ownership of truth. The files on disk remain authoritative; the index is disposable.
 
 ## The pipeline is the opposite of a warehouse
 
@@ -49,6 +49,18 @@ Second-brain tools get abused as agent memory because they are already markdown 
 When you file a note under one area vs another, or link it to specific neighbors, **you performed classification that is itself reasoning**. If an LLM “cleans up” by moving notes, merging duplicates, and proposing a prettier tree, you may get a cleaner filesystem — and lose why something mattered, even if it looks organized now. An LLM shuffling your cards is contrary to organizing your thoughts when **that organization is the thought**.
 
 agents-memory’s `notes/` collections hold **agent-addressable facts**, not a replacement for a personal vault. Separate surfaces, separate write rules: agents append to staging and distill with explicit `kind`; they do not silently reorganize your inner map.
+
+## Steal-list
+
+Independent implementations should steal these mechanisms even if they reject the rest of the design:
+
+- **Path-as-schema:** location carries lifecycle and retrieval meaning; no hidden database state decides what a note is.
+- **Mutability-per-kind:** inbox, revise-in-place, and frozen rejected notes have different write rules, with `notes/rejected/` as the sole freeze signal.
+- **Hit-as-delete-address:** search hits expose stable line/hash ids that can be fed back to deletion without reparsing prose.
+- **Inbox receipt:** capture lands in staging first; promotion is explicit, inspectable, and revertible.
+- **Negative ingest filters:** PII, secrets, one-off how-tos, code dumps, and chatter are filtered out before memory promotion.
+- **Human-owned markdown + repair operations:** files stay readable and repairable; derived indexes are disposable and rebuildable.
+- **One MCP across hosts:** one clerk surface serves every IDE/agent without moving truth into a vendor cloud.
 
 ## Portability
 

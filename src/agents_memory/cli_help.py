@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from typing import Any, List
+from typing import Any
 
 from . import __version__ as ABI_VERSION
 
@@ -51,8 +51,8 @@ def _action_spec(action: argparse.Action) -> dict[str, Any] | None:
 
 
 def cli_spec(parser: argparse.ArgumentParser, *, name: str, description: str = "") -> dict[str, Any]:
-    options: List[dict[str, Any]] = []
-    arguments: List[dict[str, Any]] = []
+    options: list[dict[str, Any]] = []
+    arguments: list[dict[str, Any]] = []
     for action in parser._actions:
         item = _action_spec(action)
         if not item:
@@ -79,7 +79,7 @@ def injection_spec() -> dict[str, Any]:
             {
                 "path": "~/.agents/AGENTS.md",
                 "from": [
-                    "~/.agents/memory/rules/HARD.md",
+                    "<ws>/rules/HARD.md",
                     "~/.agents/memory/active_skills.json",
                     "~/.agents/memory/USER.md",
                     "~/.agents/memory/PROJECTS.md",
@@ -126,8 +126,8 @@ def injection_spec() -> dict[str, Any]:
 
 
 def full_spec() -> dict[str, Any]:
-    from .sync import build_parser as sync_parser
     from .inventory import build_parser as inventory_parser
+    from .sync import build_parser as sync_parser
 
     sync = cli_spec(
         sync_parser(),
@@ -152,7 +152,7 @@ def full_spec() -> dict[str, Any]:
             "usage": "python -m agents_memory search QUERY [--project SLUG | --all]",
         },
         "add": {
-            "description": "File a durable fact/note (MCP add_memory mirror).",
+            "description": "File a durable fact/note (MCP add_memory mirror). Prints a verified write receipt. Secrets are replaced with [redacted] before the write.",
             "usage": "python -m agents_memory add TEXT [--kind KIND] [--name STEM] [--project SLUG] [--collection NAME]",
             "aliases": ["save"],
         },
@@ -162,7 +162,7 @@ def full_spec() -> dict[str, Any]:
             "aliases": ["cat", "get"],
         },
         "write": {
-            "description": "Overwrite a memory/rule file (MCP write_memory_file mirror).",
+            "description": "Overwrite a memory/rule file (MCP write_memory_file mirror). Prints a verified write receipt. Secrets are replaced with [redacted] before the write.",
             "usage": "python -m agents_memory write FILE_ID [--file PATH | TEXT...]",
             "aliases": ["put"],
         },
@@ -170,11 +170,6 @@ def full_spec() -> dict[str, Any]:
             "description": "Delete one search-hit line by id (file.md:N).",
             "usage": "python -m agents_memory delete MEMORY_ID",
             "aliases": ["rm"],
-        },
-        "related": {
-            "description": "Follow frontmatter refs/supersedes/same_as from a hit id.",
-            "usage": "python -m agents_memory related MEMORY_ID [--limit N]",
-            "aliases": ["rels"],
         },
         "context": {
             "description": "Print the rendered hard rules block (global plus optional project overlay). Same renderer as MCP instructions and injection.",
@@ -189,12 +184,12 @@ def full_spec() -> dict[str, Any]:
             "usage": "python -m agents_memory skills {list,enable,disable}",
         },
         "distill": {
-            "description": "Peek staging inbox, or auto_distill with --auto.",
-            "usage": "python -m agents_memory distill [--auto]",
+            "description": "Peek staging inbox, triage the obvious (--auto), or read (--json) and file (--batch, JSON list on stdin) all of it.",
+            "usage": "python -m agents_memory distill [--auto|--json|--batch]",
         },
         "ingest": {
-            "description": "Catalog references, extract to staging, status. Distill via MCP/CLI distill.",
-            "usage": "python -m agents_memory ingest {catalog,extract,run,status}",
+            "description": "Detect import sources, catalog references, extract to staging, status. Distill via MCP/CLI distill.",
+            "usage": "python -m agents_memory ingest {catalog,detect,extract,run,status}",
             "aliases": ["ingest-chats→catalog"],
         },
         "consolidate": {
@@ -204,19 +199,6 @@ def full_spec() -> dict[str, Any]:
         "check": {
             "description": "Mechanical store health checks (read-only, zero AI).",
             "usage": "python -m agents_memory check",
-        },
-        "rebuild-index": {
-            "description": "Rebuild disposable FTS5 cache (markdown stays source of truth).",
-            "usage": "python -m agents_memory rebuild-index",
-            "aliases": ["index"],
-        },
-        "serve": {
-            "description": "Start local memory browser (default port 8765).",
-            "usage": "python -m agents_memory serve [PORT]",
-        },
-        "web": {
-            "description": "Export static HTML website of the vault.",
-            "usage": "python -m agents_memory web [DIR]",
         },
         "reset": {
             "description": "Clear local memory caches and temporary state (requires --yes).",
@@ -282,6 +264,17 @@ def full_spec() -> dict[str, Any]:
                 )
     commands["skills"]["subcommands"] = skills_subs
 
+    from .ingest import build_parser as build_ingest_parser
+
+    ingest_subs: dict[str, Any] = {}
+    for action in build_ingest_parser()._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for sub_name, sub in action.choices.items():
+                ingest_subs[sub_name] = cli_spec(
+                    sub, name=f"ingest {sub_name}", description=sub.description or ""
+                )
+    commands["ingest"]["subcommands"] = ingest_subs
+
     # Back-compat keys (older agents/skills scrape these).
     scripts_no_flags = {
         name: meta["description"]
@@ -292,6 +285,7 @@ def full_spec() -> dict[str, Any]:
     return {
         "name": "agents-memory",
         "abi_version": ABI_VERSION,
+        "cordis_expose": True,
         "commands": commands,
         "scripts": {
             "sync": sync,

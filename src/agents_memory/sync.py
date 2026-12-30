@@ -6,7 +6,12 @@ import sys
 
 from .cli_help import emit_help_json
 from .ingest_config import migrate_ingest_legacy_ids
-from .store import consolidate_repo_leaks, merge_agent_mcp, merge_zed_mcp, sync_injection, user_profile_looks_blank
+from .store import (
+    consolidate_repo_leaks,
+    merge_agent_mcp,
+    sync_injection,
+    user_profile_looks_blank,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -53,7 +58,6 @@ def main(argv: list[str] | None = None) -> int:
         if moved:
             print(f"consolidated {len(moved)} clone leaks into ~/.agents/memory")
         print(merge_agent_mcp())
-        print(merge_zed_mcp())
         if user_profile_looks_blank():
             print(
                 "\nUSER.md still blank (Name:). Fill ~/.agents/memory/USER.md + scan.json, "

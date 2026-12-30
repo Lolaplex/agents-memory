@@ -1,0 +1,6 @@
+{
+  "name": "mcp-tool-names",
+  "steps": [
+    {"op": "mcp_tools", "expect_tools": ["search_memory", "add_memory", "read_memory_file", "write_memory_file", "propose_rule", "get_project_memories", "delete_memory", "list_projects", "register_project", "sync_local_agents_md"]}
+  ]
+}

@@ -10,24 +10,24 @@ Local markdown memory. Not cloud.
 ## Paths
 
 <!-- agents-memory-paths -->
-User memory: `~/.agents/memory`. Project memory: `<repo>/.agents/memory`.
+User memory: `<ws>/memory`. Project memory: `<repo>/.agents/memory`.
 <!-- /agents-memory-paths -->
 
 | File | What |
 |------|------|
-| `~/.agents/memory/USER.md` | Identity, talk style, stack, ALWAYS/NEVER |
-| `~/.agents/memory/PROJECTS.md` | slug / path / role / stack / status |
-| `~/.agents/memory/concepts/` | Ideas |
-| `~/.agents/memory/entities/` | Named things |
-| `~/.agents/memory/workflows/` | Procedures |
-| `~/.agents/memory/projects/<slug>/` | Link to a real tree (not a second copy) |
-| `~/.agents/memory/notes/<collection>/` | Personal notes. Guide: projects, interests, education, finance, family, preferences, programming, work, certifications, scratch — **not a closed set** |
+| `<ws>/memory/USER.md` | Identity, talk style, stack, ALWAYS/NEVER |
+| `<ws>/memory/PROJECTS.md` | slug / path / role / stack / status |
+| `<ws>/memory/concepts/` | Ideas |
+| `<ws>/memory/entities/` | Named things |
+| `<ws>/memory/workflows/` | Procedures |
+| `<ws>/memory/projects/<slug>/` | Link to a real tree (not a second copy) |
+| `<ws>/memory/notes/<collection>/` | Personal notes. Guide: projects, interests, education, finance, family, preferences, programming, work, certifications, scratch — **not a closed set** |
 | `<repo>/.agents/memory/staging/` | Inbox only (`captured.md`, `from-chats.md`). Distill, then empty. |
 | `<repo>/.agents/memory/` | research (input); `plans/` `tasks/` `waves/` `roadmap/` `decisions/` as `001-topic.md`; `notes/proposed\|implemented\|rejected/<class>/` |
 | `~/.agents/AGENTS.md` | Canonical always-on (USER + PROJECTS). `CLAUDE.md` is bound to it. |
-| `~/.agents/memory/chats-index.md` | Chat title catalog |
-| `~/.agents/memory/scan.json` | Roots, ignore list (includes `.agents`, `.cursor`), agent rule name |
-| `~/.agents/rules/*.mdc` | Personal always-on rules (canonical). Sync binds them into `~/.cursor/rules/`. Example: `run-commands.mdc` |
+| `<ws>/memory/chats-index.md` | Chat title catalog |
+| `<ws>/memory/scan.json` | Roots, ignore list (includes `.agents`, `.cursor`), agent rule name |
+| `<ws>/rules/*.mdc` | Personal always-on rules (canonical). Sync binds them into `~/.cursor/rules/`. Example: `run-commands.mdc` |
 
 MCP server `agents-memory`: see [`abi/MCP.md`](../../abi/MCP.md). CLI/injection: `python -m agents_memory --help-json`.
 
@@ -41,31 +41,31 @@ MCP server `agents-memory`: see [`abi/MCP.md`](../../abi/MCP.md). CLI/injection:
 
 ## Cloud mirror sync
 
-Cloud = source of truth; local files = working copy. All MCP tools run **locally**; push/pull syncs a mirror bundle — see [`abi/REMOTE.md`](../../abi/REMOTE.md).
+Multi-device sync lives in **`agents-sync`**, not in this package. `agents-memory` 1.3.0 removed the `remote` / `connect` / `disconnect` subcommands and the `agents_memory.remote` module. All MCP tools still read and write **local** markdown; `agents-sync` moves the bundle.
 
 | Step | Where | Command / MCP |
 |------|-------|---------------|
-| Connect | Workstation | `python -m agents_memory connect <URL> --token <TOKEN>` |
-| Ingest catalog+extract | **Workstation** (chat graves local) | MCP `ingest_catalog` + `ingest_extract` or `ingest run` — auto-pushes |
-| Distill staging | **Local** | MCP `get_staging_inbox` → `distill_batch` / `auto_distill` — auto-pushes. Noise pass after extract when inbox >= threshold |
-| Inventory / register | **Local** | MCP `inventory_projects` / `register_project` — auto-pushes |
-| Search / CRUD | **Local** (merged after pull) | MCP `search_memory`, `add_memory`, … |
-| Repo facts | **Local repo** | MCP `add_memory(project=…)` → `<repo>/.agents/memory/` — mirrored to cloud |
-| Status | Either | `python -m agents_memory remote status` |
-| Disconnect | Workstation | `python -m agents_memory disconnect` (final pull) |
-| Manual sync | Workstation | `remote push` / `remote pull` / `remote pull --replace` (exact snapshot; backup first) / `remote push --replace` or `remote bump-epoch` after a cleanup / `python -m agents_memory sync --push` (hand-edits). A stale epoch parks local edits in `staging/epoch-questions.md` (`get_staging_inbox`); it does not push them. |
+| Connect | Workstation | `agents-sync connect <URL> --token <TOKEN> [--domains memory,skills,docs,identity,traces,known_dids]` |
+| Status | Either | `agents-sync status` |
+| Manual sync | Workstation | `agents-sync sync` (bi-directional), `agents-sync push`, `agents-sync pull` |
+| Disconnect | Workstation | `agents-sync disconnect` |
+| Ingest catalog+extract | **Workstation** (chat graves local) | MCP `ingest_catalog` + `ingest_extract` or `ingest run` |
+| Distill staging | **Local** | CLI `distill --json` → `distill --batch` / `--auto`. Noise pass after extract when inbox >= threshold |
+| Inventory / register | **Local** | CLI `inventory` / MCP `register_project` |
+| Search / CRUD | **Local** | MCP `search_memory`, `add_memory`, … |
+| Repo facts | **Local repo** | MCP `add_memory(project=…)` → `<repo>/.agents/memory/` |
 
-After `connect`, IDE MCP entry is `agents_memory.remote.sync_mcp` (pull on start, push after writes).
+The IDE MCP entry stays `agents-memory`; sync runs as a separate `agents-sync` process, not inside the MCP server.
 
 ## Inventory workflow
 
-1. Run `python -m agents_memory inventory` (or MCP `inventory_projects`).
+1. Run `python -m agents_memory inventory`.
 2. Show the user a tight list:
    - **unknown**: on disk, not in memory
    - **missing**: in memory, path gone
 3. For each **unknown**, ask (or infer if obvious):
    - **add** → role + stack (one line each)
-   - **ignore** → never list again (`ignore_project` / `--ignore SLUG`)
+   - **ignore** → never list again (`--ignore SLUG`)
    - **skip** → leave for later
 4. Register adds write `PROJECTS.md`, `projects/<slug>/README.md` (link), and `<repo>/.agents/memory/` **files** (`README.md`, `staging/captured.md`), then sync inject. No empty folders. No repo `.cursor/`.
 5. For **missing**: confirm delete from `PROJECTS.md` or fix the path. Do not guess a new path.
@@ -82,7 +82,7 @@ If you scaffold a repo under a scan root:
 
 ## Edit rules
 
-- Durable identity → `~/.agents/memory/USER.md` then `python -m agents_memory sync`
+- Durable identity → `<ws>/memory/USER.md` then `python -m agents_memory sync`
 - Idea → MCP `add_memory(kind="concept"|"entity", name="stem")`
 - Procedure → `add_memory(kind="workflow", name="stem")`
 - Project **link** → `add_memory(kind="project", name="slug")` writes `projects/<slug>/README.md` pointing at the real tree
@@ -95,10 +95,10 @@ If you scaffold a repo under a scan root:
 - Personal note → `add_memory(kind="note", name="stem", collection="interests"|…)` or `project="slug"` for `notes/projects/<slug>/`
 - Throw-away → `kind="scratch"`
 - No `facts.md`. Path encodes the home.
-- Chat titles → `python -m agents_memory ingest catalog`. Extract → `python -m agents_memory ingest extract` then distill. **Ingest always local**; mirror sync auto-pushes after ingest/distill/CRUD. See `abi/INGEST.md` + `abi/REMOTE.md`.
+- Chat titles → `python -m agents_memory ingest catalog`. Extract → `python -m agents_memory ingest extract` then distill. **Ingest always local**. See `abi/INGEST.md`; multi-device sync is `agents-sync`.
 - `AGENTS.md` is the real file. `CLAUDE.md` is bound to it (symlink → hardlink → copy) **only when CLAUDE.md has no text outside the memory block**. Edit `AGENTS.md`. See `abi/PLATFORM.md` for Windows vs macOS/Linux.
 - `python -m agents_memory sync` splices `<!-- agents-memory-sync -->` … `<!-- /agents-memory-sync -->` into existing `AGENTS.md`. It does not replace the file.
-- Do not copy secrets, tokens, SSH keys, emails, phones, or `.env` values into memory
+- Do not copy secrets, tokens, SSH keys, emails, phones, or `.env` values into memory. Writes still replace tokens, authorization credentials, key=value secrets, and PEM blocks with `[redacted]` before disk. Extra patterns: `<memory>/redact.json` `extra_patterns`, or `AGENTS_MEMORY_REDACT_PATTERNS` as a JSON array of strings.
 - Do not overwrite a repo root `AGENTS.md`. If you inject there, append the memory brackets only.
 
 ## Off / parked

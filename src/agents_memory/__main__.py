@@ -20,7 +20,6 @@ Vault CRUD (MCP mirror):
   read FILE_ID              Raw markdown / rule file
   write FILE_ID [--file P]  Overwrite file (TEXT args, --file, or stdin)
   delete MEMORY_ID          Drop one search hit line (file.md:N)
-  related MEMORY_ID         Follow frontmatter refs/supersedes/same_as
 
 Hard rules (rules/HARD.md, projects/<slug>/RULES.md):
   context [--project SLUG] [--format md|json]  Rendered <memory_rules> block
@@ -35,21 +34,20 @@ Projects / inject:
   projects [SLUG]           List projects, or dump one project's memory
 
 Staging / ingest (CLI-owned):
-  distill [--auto]          Staging inbox peek, or auto_distill
-  ingest catalog|extract|run|status
+  distill [--auto]          Staging inbox peek, or triage the obvious
+  distill --json | --batch  Whole inbox as JSON | file or drop bullets, JSON list on stdin
+  ingest catalog|detect|extract|run|status
   consolidate               Move clone leaks into ~/.agents/memory
 
 Ops:
   check                     Mechanical store health (read-only, no LLM)
-  rebuild-index             Rebuild disposable FTS5 cache
-  serve [PORT]              Local memory browser (default 8765)
-  web [DIR]                 Static HTML export
+  abi-check [DIR]           Run versioned ABI conformance fixtures
   reset --yes               Clear local memory caches / temp state
   mcp                       stdio MCP clerk (always local markdown)
   help-json                 Machine-readable CLI + injection spec
 
 Aliases: init→sync --init | cat|get→read | save→add | put→write |
-  list-projects→projects | ingest-chats→ingest catalog | index→rebuild-index | clean→reset
+  list-projects→projects | ingest-chats→ingest catalog | clean→reset
 Deprecated: extract-openai → use ingest extract (openai-export source)
 """
 
@@ -69,7 +67,8 @@ def main(argv: list[str] | None = None) -> int:
 
         return help_main(["--help-json"])
     cmd, rest = args[0], args[1:]
-    if cmd != "mcp":
+    read_only_detect = cmd == "ingest" and rest[:1] == ["detect"]
+    if cmd != "mcp" and not read_only_detect:
         try:
             from . import __version__
             from .updates import check_for_updates
@@ -94,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
 
         return run(rest)
     if cmd == "distill":
-        from .store import auto_distill_noise_pass, get_staging_inbox
+        from .store import auto_distill_noise_pass, distill_batch, get_staging_inbox
 
         if "--auto" in rest or "-a" in rest:
             res = auto_distill_noise_pass(max_rounds=10, batch_size=100, auto_sync=True)
@@ -104,6 +103,22 @@ def main(argv: list[str] | None = None) -> int:
             if res.get("errors"):
                 for err in res["errors"]:
                     print(f"  Error: {err}")
+            return 0
+
+        if "--batch" in rest:
+            import json
+
+            try:
+                done = distill_batch(json.load(sys.stdin))
+            except (TypeError, ValueError) as e:
+                print(f"Error distilling: {e}", file=sys.stderr)
+                return 1
+            print(json.dumps(done, indent=2, ensure_ascii=False))
+            return 1 if done["errors"] else 0
+        if "--json" in rest:
+            import json
+
+            print(json.dumps(get_staging_inbox(limit=0), indent=2, ensure_ascii=False))
             return 0
 
         inbox = get_staging_inbox(limit=15)
@@ -129,6 +144,10 @@ def main(argv: list[str] | None = None) -> int:
         from .ingest import main as run
 
         return run(["catalog", *rest])
+    if cmd == "abi-check":
+        from .abi_check import main as run
+
+        return run(rest)
     if cmd == "consolidate":
         from .consolidate import main as run
 
@@ -146,29 +165,6 @@ def main(argv: list[str] | None = None) -> int:
         from .check import main as run_check
 
         return run_check(rest)
-    if cmd == "serve":
-        from .viewer import serve_viewer
-
-        port = int(rest[0]) if rest and rest[0].isdigit() else 8765
-        serve_viewer(port=port)
-        return 0
-    if cmd == "web":
-        from .viewer import export_static_web
-
-        out_dir = Path(rest[0]) if rest else None
-        res = export_static_web(dest_dir=out_dir)
-        print(
-            f"Exported static memory website: {res['files']} files to {res['export_dir']}"
-        )
-        return 0
-    if cmd in ("rebuild-index", "rebuild_index", "index"):
-        from .index import rebuild_index
-
-        res = rebuild_index()
-        print(
-            f"Indexed {res['indexed']} markdown documents in {res['duration_ms']}ms -> {res['db_path']}"
-        )
-        return 0
     if cmd in ("read", "cat", "get"):
         from .store import read_memory_file
 
@@ -222,11 +218,19 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(write_usage, file=sys.stderr)
             return 2
+        from .receipt import MemoryReceipt, render_mcp_receipt
+        from .redact import annotate_success
         from .store import write_memory_file
 
         try:
             loc = write_memory_file(ns.file_id.strip(), content)
-            print(f"Wrote {loc}")
+            if not isinstance(loc, MemoryReceipt):
+                print(
+                    f"Error writing memory file '{ns.file_id}': no verified receipt",
+                    file=sys.stderr,
+                )
+                return 1
+            print(render_mcp_receipt(loc, annotate_success(f"Wrote {loc}", loc.secrets_redacted)))
             return 0
         except Exception as e:
             print(f"Error writing memory file '{ns.file_id}': {e}", file=sys.stderr)
@@ -248,26 +252,6 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         except Exception as e:
             print(f"Error deleting memory '{memory_id}': {e}", file=sys.stderr)
-            return 1
-    if cmd in ("related", "rels"):
-        import argparse
-        import json
-
-        parser = argparse.ArgumentParser(prog="agents_memory related")
-        parser.add_argument("memory_id", help="Search hit id or document id")
-        parser.add_argument("--limit", "-n", type=int, default=5)
-        try:
-            ns = parser.parse_args(rest)
-        except SystemExit:
-            return 2
-        from .index import get_related
-
-        try:
-            res = get_related(ns.memory_id.strip(), limit=ns.limit)
-            print(json.dumps(res, indent=2, ensure_ascii=False))
-            return 0
-        except Exception as e:
-            print(f"Error fetching related for '{ns.memory_id}': {e}", file=sys.stderr)
             return 1
     if cmd in ("projects", "list-projects", "list_projects"):
         from .store import get_project_memories, parse_projects
@@ -316,10 +300,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument("--name", "-n", default="", help="File name/stem")
         parser.add_argument("--project", "-p", default="", help="Project slug")
         parser.add_argument("--collection", "-c", default="", help="Collection name")
+        parser.add_argument("--scope", default="", help="Store plane: workspace|user|project")
+        parser.add_argument("--force", action="store_true", help="Explicitly override the rejected-value gate")
         try:
             ns = parser.parse_args(rest)
         except SystemExit:
             return 2
+        from .receipt import MemoryReceipt, render_mcp_receipt
+        from .redact import annotate_success
         from .store import add_memory
 
         try:
@@ -329,8 +317,13 @@ def main(argv: list[str] | None = None) -> int:
                 name=ns.name,
                 project=ns.project,
                 collection=ns.collection,
+                scope=ns.scope,
+                force=ns.force,
             )
-            print(f"Saved to {loc}")
+            if not isinstance(loc, MemoryReceipt):
+                print("Error saving memory: no verified receipt", file=sys.stderr)
+                return 1
+            print(render_mcp_receipt(loc, annotate_success(f"Saved to {loc}", loc.secrets_redacted)))
             return 0
         except Exception as e:
             print(f"Error saving memory: {e}", file=sys.stderr)
@@ -353,6 +346,8 @@ def main(argv: list[str] | None = None) -> int:
             action="store_true",
             help="Search every registered clone plus the user store.",
         )
+        parser.add_argument("--scope", default="", help="Store plane: workspace|user|project|all")
+        parser.add_argument("--term", action="append", default=[], help="Another wording the file may use. Repeatable.")
         try:
             ns = parser.parse_args(rest)
         except SystemExit:
@@ -363,7 +358,7 @@ def main(argv: list[str] | None = None) -> int:
             proj = ns.project.strip()
         else:
             proj = project_slug_for_cwd()
-        hits = search_memory(" ".join(ns.query), project=proj)
+        hits = search_memory(" ".join(ns.query), project=proj, scope=ns.scope, terms=ns.term)
         for hit in hits:
             print(f"{hit.get('id', '?')} {hit.get('text', '')}")
         return 0

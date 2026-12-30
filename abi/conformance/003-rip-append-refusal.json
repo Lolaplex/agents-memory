@@ -1,0 +1,9 @@
+{
+  "name": "rip-append-refusal",
+  "projects": [{"slug": "demo", "role": "fixture", "stack": "py", "status": "active"}],
+  "steps": [
+    {"op": "add_memory", "text": "Use Ed25519 for device identity", "args": {"kind": "decision", "name": "001-identity", "project": "demo"}},
+    {"op": "add_memory", "text": "Append illegally", "args": {"kind": "decision", "name": "001-identity", "project": "demo"}, "expect_error_contains": "revise-in-place"},
+    {"op": "assert_file", "path": "repo/.agents/memory/decisions/001-identity.md", "contains": ["Use Ed25519"], "not_contains": ["Append illegally"]}
+  ]
+}

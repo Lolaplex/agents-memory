@@ -4,7 +4,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
+from .import_detect import detect_import_sources
 from .ingest_catalog import run_catalog
 from .ingest_common import ingest_state_path, load_state
 from .ingest_config import list_sources, load_ingest
@@ -15,6 +17,28 @@ from .store import ensure_memory_layout
 def cmd_catalog(_args: argparse.Namespace) -> int:
     result = run_catalog()
     print(f"catalog: {result['chats_index']}")
+    return 0
+
+
+def cmd_detect(args: argparse.Namespace) -> int:
+    extra_roots = [Path(raw).expanduser() for raw in args.extra_root or []]
+    home_dir = Path(args.home_dir).expanduser() if args.home_dir else None
+    rows = detect_import_sources(home_dir=home_dir, extra_roots=extra_roots)
+    if args.json_output:
+        print(json.dumps(rows, indent=2, ensure_ascii=False))
+        return 0
+    print("import source detection (read-only):")
+    for row in rows:
+        state = "available" if row["available"] else "unavailable"
+        print(f"- {row['label']} [{row['source']}]: {state}")
+        print(f"  path: {row['path']}")
+        if row["available"]:
+            print(
+                f"  items: {row['item_count']} | bytes: {row['total_bytes']} | "
+                f"estimated chats: {row['estimated_chats']}"
+            )
+            for sample in row["sample_files"]:
+                print(f"  sample: {sample}")
     return 0
 
 
@@ -94,6 +118,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("catalog", help="Rebuild chats-index.md and entity reference cards")
+    p_detect = sub.add_parser(
+        "detect",
+        help="Read-only discovery of local AI memory/chat import sources",
+    )
+    p_detect.add_argument(
+        "--json",
+        action="store_true",
+        dest="json_output",
+        help="emit structured JSON",
+    )
+    p_detect.add_argument(
+        "--home-dir",
+        default="",
+        help="probe this user home instead of the current host home",
+    )
+    p_detect.add_argument(
+        "--extra-root",
+        action="append",
+        default=[],
+        help="additional folder to scan for ChatGPT conversations*.json (repeatable)",
+    )
     p_extract = sub.add_parser("extract", help="Filter durable lines into staging/ingest/<id>/")
     p_extract.add_argument("--source", help="single source id from ingest.json")
     sub.add_parser("run", help="catalog then extract (all enabled sources)")
@@ -102,9 +147,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ensure_memory_layout()
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "detect":
+        return cmd_detect(args)
+    ensure_memory_layout()
     if args.command == "catalog":
         return cmd_catalog(args)
     if args.command == "extract":

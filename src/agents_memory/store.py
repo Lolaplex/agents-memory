@@ -2,7 +2,7 @@
 
 Two layers, one retrieval:
 
-- User: ``~/.agents/memory`` — identity, project map, concepts/entities/workflows,
+- User: ``<ws>/memory`` — identity, project map, concepts/entities/workflows,
   project **links**, personal notes, chat index.
 - Project: ``<repo>/.agents/memory`` — staging (inbox), research, sequential
   plans/tasks/waves/roadmap, decisions, lifecycle notes.
@@ -13,6 +13,13 @@ Chat bodies stay in product folders; only titles/paths are ingested.
 AGENTS.md is the instruction file. Sync splices a closed
 `<!-- agents-memory-sync -->` block; text outside the comments stays.
 CLAUDE.md is bound to AGENTS.md only when it has no text outside that block.
+
+Mutability contract: ``notes/rejected/`` is the sole freeze-policy signal.
+``status: rejected`` frontmatter is descriptive/linted metadata, never a
+bypassable write-policy side-channel. Public memory mutation paths must funnel
+through ``_persist_memory_file()`` (or explicitly perform its refusal checks)
+so verification, projection refusal, rejected freeze, indexing, and atomic
+write behavior cannot diverge.
 
 """
 
@@ -27,11 +34,213 @@ import sys
 import threading
 import time
 import urllib.parse
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any
+
+try:
+    from agents_workspace import Workspace
+except ImportError:
+    Workspace = None  # type: ignore[assignment]
 
 from . import PACKAGE_DIR, ROOT
+from .filelock import CrossProcessFileLock
+from .receipt import MemoryReceipt, verify_memory_write
+from .walksafe import _is_link_or_reparse, _walk_files
+
+
+class _StandaloneHost:
+    def __init__(self, host_dir: Path) -> None:
+        self.dir = host_dir
+        self.host_paths = host_dir / "host_paths.json"
+        self.mcp_json = host_dir / "mcp.json"
+
+
+class _StandaloneWorkspace:
+    """Minimal workspace view used when agents-workspace is not installed."""
+
+    def __init__(self, ws_dir: Path, host_dir: Path) -> None:
+        self.id = ""
+        self.host = _StandaloneHost(host_dir)
+        self.dir = ws_dir
+        mem = os.environ.get("AGENTS_MEMORY_DIR") or os.environ.get("AGENTS_MEMORY_PATH") or ""
+        rules = os.environ.get("AGENTS_RULES_DIR") or ""
+        skills = os.environ.get("AGENTS_SKILLS_DIR") or ""
+        traces = os.environ.get("AGENTS_TRACES_DIR") or ""
+        workdir = os.environ.get("AGENTS_WORKDIR") or ""
+        self.memory = Path(mem).expanduser() if mem.strip() else ws_dir / "memory"
+        self.rules = Path(rules).expanduser() if rules.strip() else ws_dir / "rules"
+        self.skills = Path(skills).expanduser() if skills.strip() else ws_dir / "skills"
+        self.traces = Path(traces).expanduser() if traces.strip() else ws_dir / "traces"
+        self.workdir = Path(workdir).expanduser() if workdir.strip() else ws_dir / "work"
+        self.claude = Path.home() / ".claude"
+
+    @classmethod
+    def from_env(cls) -> _StandaloneWorkspace:
+        raw_host = os.environ.get("AGENTS_HOST_DIR", "").strip()
+        host_dir = Path(raw_host).expanduser() if raw_host else Path.home() / ".agents"
+        raw_root = os.environ.get("AGENTS_WORKSPACE_ROOT", "").strip()
+        ws_id = os.environ.get("AGENTS_WORKSPACE", "").strip()
+        if raw_root:
+            ws_dir = Path(raw_root).expanduser()
+        elif ws_id:
+            ws_dir = host_dir / "workspaces" / ws_id
+        else:
+            ws_dir = _owner_dir(host_dir) or host_dir
+        return cls(ws_dir, host_dir)
+
+
+def _owner_dir(host_dir: Path) -> Path | None:
+    """The owner's own folder, or ``None`` on a host without user folders.
+
+    Without agents-workspace this module used to start a second, blank profile
+    in ``<host>/memory`` next to the real one.
+    """
+    try:
+        config = json.loads((host_dir / "agents.json").read_text(encoding="utf-8"))
+        uid = str(config.get("owner_user") or "")
+    except (OSError, ValueError, AttributeError):
+        return None
+    user_dir = host_dir / "users" / uid
+    if not uid or Path(uid).name != uid or not (user_dir / "user.json").is_file():
+        return None
+    return user_dir
+
+
+def _explicit_memory_path() -> bool:
+    return bool(
+        (os.environ.get("AGENTS_MEMORY_DIR") or "").strip()
+        or (os.environ.get("AGENTS_MEMORY_PATH") or "").strip()
+    )
+
+
+def _current_workspace(workspace: Workspace | None = None):
+    if workspace is not None:
+        return workspace
+    if Workspace is not None:
+        if (os.environ.get("AGENTS_WORKSPACE") or "").strip():
+            # Explicit workspace id: fail closed on unknown ids.
+            return Workspace.from_env()
+        if _explicit_memory_path():
+            # Explicit memory path override: honor it without ever calling
+            # select_workspace(), which raises on multi-workspace hosts.
+            return _StandaloneWorkspace.from_env()
+        try:
+            from agents_workspace import Host
+
+            host = Host.from_env()
+            if Workspace._is_legacy_root(host.dir):
+                # Pre-migration host: legacy domains live at the host level.
+                return Workspace.from_env()
+            ws = host.resolve_entry_workspace()
+            from dataclasses import replace as _dc_replace
+
+            workdir = Workspace._workdir_from_env(os.environ, ws.dir)
+            return _dc_replace(
+                ws,
+                workdir=workdir,
+                source_env=dict(os.environ),
+                apply_overrides=True,
+            )
+        except ValueError:
+            # Never crash module import on a broken host layout.
+            return _StandaloneWorkspace.from_env()
+    return _StandaloneWorkspace.from_env()
+
+
+def _resolve_user_plane(ws):
+    """The initialized user plane for ``ws``, or ``None``.
+
+    ``AGENTS_MEMORY_DIR``/``AGENTS_MEMORY_PATH`` scope the workspace memory
+    root; they are not user-plane privacy signals and never suppress user-plane
+    resolution by themselves. Shared workspaces resolve only an explicit,
+    integrity-checked actor plane; they never fall back to the ambient owner.
+    Inside a workspace turn the user plane must be named by
+    ``AGENTS_USER``/``AGENTS_USER_DIR``; the host-owner fallback is reserved
+    for standalone IDE/CLI use so user-less (for example container) envs do
+    not inherit private memory merely because the host is visible. Unmigrated
+    hosts (no ``<host>/users/<uid>/user.json``) resolve to ``None`` so every
+    caller falls back to the legacy workspace memory unchanged.
+    """
+    # A patched/mutated module path attr (USER_MEMORY, AGENTS_RULES, ...) is
+    # an explicit test/debug storage-root override: it wins over the user
+    # plane, so legacy patch-based harnesses never observe a plane they did
+    # not set up.
+    module_dict = sys.modules[__name__].__dict__
+    if any(
+        name in module_dict
+        for name in (
+            "USER_MEMORY",
+            "MEMORY",
+            "AGENTS_RULES",
+            "AGENTS_SKILLS",
+            "USER_MD",
+            "PROJECTS_MD",
+            "SCAN_JSON",
+            "INGEST_JSON",
+        )
+    ):
+        return None
+    host = getattr(ws, "host", None)
+    if host is None or not callable(getattr(host, "owner_user_id", None)):
+        # Standalone fallback views carry no user API; when agents-workspace
+        # is importable the real Host for the same dir usually is.
+        if Workspace is None:
+            return None
+        try:
+            from agents_workspace import Host
+
+            host = Host(getattr(host, "dir", None) or Path.home() / ".agents")
+        except Exception:
+            return None
+    try:
+        shared = bool(callable(getattr(ws, "is_shared", None)) and ws.is_shared())
+    except Exception:
+        shared = True
+    try:
+        raw_dir = (os.environ.get("AGENTS_USER_DIR") or "").strip()
+        raw_user = (os.environ.get("AGENTS_USER") or "").strip()
+        if raw_dir:
+            udir = Path(raw_dir).expanduser().resolve()
+            uid = raw_user or udir.name
+            if not uid or not callable(getattr(host, "user_exists", None)):
+                return None
+            if not host.user_exists(uid) or not (udir / "user.json").is_file():
+                return None
+            user = host.user(uid)
+            if udir != user.dir.resolve():
+                return None
+            return user
+        if raw_user:
+            if not callable(getattr(host, "resolve_user", None)):
+                return None
+            try:
+                user = host.resolve_user(raw_user, create=False)
+            except Exception:
+                return None
+            if (
+                user is not None
+                and host.user_exists(user.id)
+                and (user.dir / "user.json").is_file()
+            ):
+                return user
+            return None
+        if shared or _agent_turn():
+            # Workspace.env() omits AGENTS_USER/AGENTS_USER_DIR in user-less
+            # roles (notably containers and ambient shared turns). Do not
+            # smuggle the host owner into such a turn through the fallback.
+            return None
+        if not callable(getattr(host, "owner_user_id", None)):
+            return None
+        uid = host.owner_user_id(create=False)
+        if uid and host.user_exists(uid):
+            return host.user(uid)
+    except Exception:
+        return None
+    return None
 
 
 def is_engine_repo(repo: Path) -> bool:
@@ -53,34 +262,302 @@ CLONE_LEAK_DIRS = (ROOT / "memory", ROOT / "examples")
 LEGACY_MEMORY = ROOT / "memory"
 
 
-def _env_path(name: str, default: Path) -> Path:
-    raw = os.environ.get(name, "").strip()
-    return Path(raw).expanduser().resolve() if raw else default
+class MemoryStore:
+    """Every memory path for one workspace. Paths resolve from the object,
+    never from import-time state, so two workspaces in one process stay apart."""
+
+    __slots__ = ("user_plane", "ws")
+
+    def __init__(self, workspace: Workspace | None = None) -> None:
+        self.ws = _current_workspace(workspace)
+        self.user_plane = _resolve_user_plane(self.ws)
+
+    @property
+    def home(self) -> Path:
+        return self.ws.dir
+
+    @property
+    def is_shared_workspace(self) -> bool:
+        try:
+            return bool(
+                callable(getattr(self.ws, "is_shared", None)) and self.ws.is_shared()
+            )
+        except Exception:
+            return True
+
+    @property
+    def workspace_memory(self) -> Path:
+        """Strictly ``<ws>/memory`` — never the user plane."""
+        return self.ws.memory
+
+    @property
+    def workspace_rules(self) -> Path:
+        return self.ws.rules
+
+    @property
+    def user_memory(self) -> Path:
+        if self.user_plane is not None:
+            return self.user_plane.memory
+        return self.ws.memory
+
+    @property
+    def user_rules(self) -> Path:
+        if self.user_plane is not None:
+            return self.user_plane.rules
+        return self.ws.rules
+
+    @property
+    def user_skills(self) -> Path:
+        if self.user_plane is not None:
+            return self.user_plane.skills
+        return self.ws.skills
+
+    @property
+    def profile_md(self) -> Path:
+        return self.user_memory / "profile.md"
+
+    @property
+    def has_split_user_plane(self) -> bool:
+        return bool(
+            self.user_plane is not None
+            and self.user_plane.memory != self.ws.memory
+        )
+
+    @property
+    def rules(self) -> Path:
+        # Standalone IDE/CLI mode (no AGENTS_WORKSPACE): the user plane is
+        # the primary store. Workspace turns keep <ws>/rules and layer the
+        # user rules explicitly in rules.py.
+        if self.user_plane is not None and not _agent_turn():
+            return self.user_plane.rules
+        return self.ws.rules
+
+    @property
+    def memory(self) -> Path:
+        if self.user_plane is not None:
+            return self.user_plane.memory
+        return self.ws.memory
+
+    @property
+    def orphans(self) -> Path:
+        return self.memory / "orphans"
+
+    @property
+    def user_md(self) -> Path:
+        return self.memory / "USER.md"
+
+    @property
+    def projects_md(self) -> Path:
+        return self.memory / "PROJECTS.md"
+
+    @property
+    def scan_json(self) -> Path:
+        return self.memory / "scan.json"
+
+    @property
+    def host_dir(self) -> Path:
+        return self.ws.host.dir
+
+    @property
+    def host_paths_json(self) -> Path:
+        return self.ws.host.host_paths
+
+    @property
+    def ingest_json(self) -> Path:
+        return self.memory / "ingest.json"
+
+    @property
+    def facts_md(self) -> Path:
+        return self.memory / "facts.md"
+
+    @property
+    def chats_index(self) -> Path:
+        return self.memory / "chats-index.md"
+
+    @property
+    def layout_md(self) -> Path:
+        return self.memory / "LAYOUT.md"
+
+    @property
+    def projects_dir(self) -> Path:
+        return self.memory / "projects"
+
+    @property
+    def events_dir(self) -> Path:
+        return self.memory / "events"
+
+    @property
+    def chronicle_dir(self) -> Path:
+        return self.events_dir / "chronicle"
+
+    @property
+    def claude_home(self) -> Path:
+        return self.ws.claude
+
+    @property
+    def skills(self) -> Path:
+        if self.user_plane is not None and not _agent_turn():
+            return self.user_plane.skills
+        return self.ws.skills
+
+    @property
+    def home_agents(self) -> Path:
+        return self.ws.host.dir / "AGENTS.md"
+
+    @property
+    def home_claude(self) -> Path:
+        return self.ws.host.dir / "CLAUDE.md"
 
 
-AGENTS_HOME = _env_path("AGENTS_HOME", Path.home() / ".agents")
-AGENTS_RULES = AGENTS_HOME / "rules"
-USER_MEMORY = _env_path("AGENTS_MEMORY_PATH", AGENTS_HOME / "memory")
-MEMORY = USER_MEMORY
-ORPHANS = USER_MEMORY / "orphans"
-USER_MD = USER_MEMORY / "USER.md"
-PROJECTS_MD = USER_MEMORY / "PROJECTS.md"
-SCAN_JSON = USER_MEMORY / "scan.json"
-HOST_PATHS_JSON = USER_MEMORY / "host_paths.json"
-INGEST_JSON = USER_MEMORY / "ingest.json"
-FACTS_MD = USER_MEMORY / "facts.md"
-CHATS_INDEX = USER_MEMORY / "chats-index.md"
-LAYOUT_MD = USER_MEMORY / "LAYOUT.md"
-PROJECTS_DIR = USER_MEMORY / "projects"
-EVENTS_DIR = USER_MEMORY / "events"
-CHRONICLE_DIR = EVENTS_DIR / "chronicle"
-CLAUDE_HOME = (
-    AGENTS_HOME / "claude"
-    if os.environ.get("AGENTS_HOME", "").strip()
-    else Path.home() / ".claude"
-)
-HOME_AGENTS = AGENTS_HOME / "AGENTS.md"
-HOME_CLAUDE = AGENTS_HOME / "CLAUDE.md"
+_STORES: dict[str, MemoryStore] = {}
+
+
+@dataclass
+class _Pinned:
+    store: MemoryStore
+    folders: dict[tuple[str, str], Path] = field(default_factory=dict)
+    scan_roots: list[str] | None = None
+
+
+_PINNED: ContextVar[_Pinned | None] = ContextVar("agents_memory_pinned_store", default=None)
+
+
+@contextmanager
+def pinned_store(workspace: Workspace | None = None) -> Iterator[MemoryStore]:
+    """Resolve workspace, person and project folders once for one operation.
+
+    Each lookup reads several config files. A search asks thousands of times.
+    With ``workspace`` the operation runs there instead of in the ambient one.
+    """
+    held = _PINNED.get()
+    if held is not None and workspace is None:
+        yield held.store
+        return
+    ms = memory_store(workspace)
+    token = _PINNED.set(_Pinned(ms))
+    try:
+        yield ms
+    finally:
+        _PINNED.reset(token)
+
+
+def memory_store(workspace: Workspace | None = None) -> MemoryStore:
+    """The store for ``workspace`` (env-selected when None), cached per dir."""
+    held = _PINNED.get()
+    if workspace is None and held is not None:
+        return held.store
+    ws = _current_workspace(workspace)
+    plane = _resolve_user_plane(ws)
+    try:
+        shared = bool(callable(getattr(ws, "is_shared", None)) and ws.is_shared())
+    except Exception:
+        shared = True
+    key = "|".join(
+        [
+            str(ws.dir.resolve() if ws.dir.exists() else ws.dir),
+            str(getattr(plane, "dir", "") or ""),
+            "1" if shared else "0",
+            "1" if _agent_turn() else "0",
+            (os.environ.get("AGENTS_USER") or "").strip(),
+            (os.environ.get("AGENTS_USER_DIR") or "").strip(),
+            (os.environ.get("AGENTS_MEMORY_DIR") or "").strip(),
+        ]
+    )
+    cached = _STORES.get(key)
+    if cached is None or cached.ws is not ws:
+        cached = MemoryStore(ws)
+        _STORES[key] = cached
+    return cached
+
+
+def _planeless_shared_workspace(ms: MemoryStore) -> bool:
+    return bool(
+        Workspace is not None
+        and isinstance(ms.ws, Workspace)
+        and ms.is_shared_workspace
+        and ms.user_plane is None
+    )
+
+
+def path_in_nonactive_user_plane(path: Path, ms: MemoryStore | None = None) -> bool:
+    """True when ``path`` resolves inside any non-active host user plane.
+
+    User-plane directories are private security boundaries, not convenient
+    project checkout locations. Project registrations or store configs must
+    never become a side channel that re-exports another human's plane.
+    """
+    ms = ms or memory_store()
+    users_root = getattr(getattr(ms.ws, "host", None), "users_dir", None)
+    if users_root is None:
+        return False
+    try:
+        users_res = Path(users_root).resolve()
+        target = Path(path).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return False
+    try:
+        if not target.is_relative_to(users_res):
+            return False
+    except ValueError:
+        return False
+    active = getattr(ms, "user_plane", None)
+    if active is not None:
+        try:
+            active_root = Path(active.dir).resolve()
+            if target.is_relative_to(active_root):
+                return False
+        except (OSError, RuntimeError, ValueError):
+            pass
+    return True
+
+
+def assert_project_plane_accessible(project: Project) -> None:
+    """Refuse project memory/repo access when rooted in a non-active user plane."""
+    if path_in_nonactive_user_plane(project.memory_dir) or path_in_nonactive_user_plane(project.path_obj):
+        raise ValueError(
+            f"project '{project.slug}' is inside a non-active user plane and is not memory-accessible"
+        )
+
+
+# Deprecated import-time constants. Accessed through module __getattr__ so each
+# read resolves the current env workspace instead of freezing one at import.
+_STORE_ATTRS = {
+    "HOME": "home",
+    "HOST_DIR": "host_dir",
+    "AGENTS_SKILLS": "skills",
+    "AGENTS_RULES": "rules",
+    "USER_MEMORY": "memory",
+    "MEMORY": "memory",
+    "ORPHANS": "orphans",
+    "USER_MD": "user_md",
+    "PROJECTS_MD": "projects_md",
+    "SCAN_JSON": "scan_json",
+    "HOST_PATHS_JSON": "host_paths_json",
+    "INGEST_JSON": "ingest_json",
+    "FACTS_MD": "facts_md",
+    "CHATS_INDEX": "chats_index",
+    "LAYOUT_MD": "layout_md",
+    "PROJECTS_DIR": "projects_dir",
+    "EVENTS_DIR": "events_dir",
+    "CHRONICLE_DIR": "chronicle_dir",
+    "CLAUDE_HOME": "claude_home",
+    "HOME_AGENTS": "home_agents",
+    "HOME_CLAUDE": "home_claude",
+}
+
+
+def __getattr__(name: str):
+    attr = _STORE_ATTRS.get(name)
+    if attr is not None:
+        return getattr(memory_store(), attr)
+    if name == "INJECTION_GEMINI":
+        return _gemini_agents_path()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _attr(name: str) -> Any:
+    """Module-level path value: a set/patched attr wins, else env resolution."""
+    return getattr(sys.modules[__name__], name)
 
 NOTE_COLLECTIONS = (
     "projects",
@@ -162,7 +639,9 @@ SKIP_SKILL_NAMES = {
     "permissioned-github",
 }
 
-INJECTION_GEMINI = Path.home() / ".gemini" / "config" / "AGENTS.md"
+def _gemini_agents_path() -> Path:
+    """Gemini host AGENTS.md — resolved per call, never frozen at import."""
+    return Path.home() / ".gemini" / "config" / "AGENTS.md"
 
 SKIP_DIR_DEFAULT = {
     ".git",
@@ -187,10 +666,10 @@ ROW_RE = re.compile(
 
 
 def load_host_paths() -> dict[str, str]:
-    if not HOST_PATHS_JSON.exists():
+    if not _attr("HOST_PATHS_JSON").exists():
         return {}
     try:
-        data = json.loads(_read(HOST_PATHS_JSON))
+        data = json.loads(_read(_attr("HOST_PATHS_JSON")))
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
@@ -199,7 +678,7 @@ def load_host_paths() -> dict[str, str]:
 def save_host_path(slug: str, path: str) -> None:
     data = load_host_paths()
     data[slug] = str(Path(path).expanduser().resolve())
-    _write(HOST_PATHS_JSON, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    _write(_attr("HOST_PATHS_JSON"), json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
 @dataclass
@@ -212,6 +691,15 @@ class Project:
 
     @property
     def path_obj(self) -> Path:
+        held = _PINNED.get()
+        if held is None:
+            return self._find_folder()
+        key = (self.slug, self.path)
+        if key not in held.folders:
+            held.folders[key] = self._find_folder()
+        return held.folders[key]
+
+    def _find_folder(self) -> Path:
         # 1. Host-local path override (host_paths.json)
         try:
             hp = load_host_paths().get(self.slug)
@@ -251,7 +739,7 @@ class Project:
         repo = self.path_obj
         if repo.is_dir():
             return repo / ".agents" / "memory"
-        return ORPHANS / self.slug
+        return _attr("ORPHANS") / self.slug
 
     @property
     def detail_path(self) -> Path:
@@ -259,7 +747,7 @@ class Project:
 
     @property
     def user_link_dir(self) -> Path:
-        return USER_MEMORY / "projects" / self.slug
+        return _attr("USER_MEMORY") / "projects" / self.slug
 
     @property
     def user_link_path(self) -> Path:
@@ -295,12 +783,238 @@ def _write(path: Path, content: str) -> None:
                 if attempt == 4:
                     path.write_text(content, encoding="utf-8")
                 time.sleep(0.02 * (attempt + 1))
+        try:
+            from . import sources as _sources
+
+            _sources.invalidate_path(path)
+        except Exception:
+            pass
     finally:
         if tmp_path.exists():
             try:
                 tmp_path.unlink()
             except OSError:
                 pass
+
+
+def _expected_persisted_text(content: str) -> str:
+    """Text ``_write`` leaves on disk, before platform newline translation."""
+    return content if content.endswith("\n") else content + "\n"
+
+
+def _memory_root_for_path(path: Path) -> Path | None:
+    """The memory plane root containing ``path`` (user/workspace/project)."""
+    try:
+        target = path.resolve()
+    except OSError:
+        target = path.absolute()
+    roots: list[Path] = []
+    try:
+        ms = memory_store()
+        roots.extend([Path(_attr("USER_MEMORY")), ms.workspace_memory])
+    except Exception:
+        pass
+    try:
+        roots.extend(p.memory_dir for p in parse_projects())
+    except Exception:
+        pass
+    best: Path | None = None
+    for root in roots:
+        try:
+            root_res = root.resolve()
+            target.relative_to(root_res)
+        except (OSError, ValueError):
+            continue
+        if best is None or len(str(root_res)) > len(str(best)):
+            best = root_res
+    return best
+
+
+def _memory_write_lock_path(path: Path) -> Path:
+    """Plane-local write lock for ``path``; adjacent hidden lock as fallback."""
+    root = _memory_root_for_path(path)
+    if root is not None:
+        index_dir = root / ".index"
+        index_dir.mkdir(parents=True, exist_ok=True)
+        gi = index_dir / ".gitignore"
+        if not gi.exists():
+            try:
+                gi.write_text("*\n", encoding="utf-8")
+            except OSError:
+                pass
+        return index_dir / ".write.lock"
+    return path.with_name(f".{path.name}.lock")
+
+
+def _memory_write_lock(path: Path) -> CrossProcessFileLock:
+    """Advisory cross-process lock held across a whole read-modify-write."""
+    return CrossProcessFileLock(_memory_write_lock_path(path))
+
+
+def _is_rejected_note_path(path: Path) -> bool:
+    """True for memory files below ``notes/rejected`` or a root ``rejected`` tree."""
+    parts = [part.lower() for part in path.parts]
+    if any(
+        parts[index] == "notes" and parts[index + 1] == "rejected"
+        for index in range(len(parts) - 1)
+    ):
+        return True
+    roots = [_attr("USER_MEMORY")]
+    try:
+        roots.extend(p.memory_dir for p in parse_projects())
+    except Exception:
+        pass
+    try:
+        target = path.resolve()
+    except OSError:
+        target = path.absolute()
+    for root in roots:
+        try:
+            rel = target.relative_to(root.resolve())
+        except (OSError, ValueError):
+            continue
+        if rel.parts and rel.parts[0].lower() == "rejected":
+            return True
+    return False
+
+
+def _refuse_frozen_rejected_write(path: Path, operation: str = "modify") -> None:
+    """Rejected notes are frozen once created; later mutation is refused loudly."""
+    if not path.is_file() or not _is_rejected_note_path(path):
+        return
+    fid = file_id(path)
+    raise ValueError(
+        f"Cannot {operation} existing '{fid}' under frozen 'notes/rejected/'. "
+        "Rejected notes are immutable; create a new rejected note instead."
+    )
+
+
+def normalize_memory_bullet(text: str) -> str:
+    """Canonical comparison form for memory bullets and short fact bodies.
+
+    Case, Unicode compatibility form, list markers, punctuation, and repeated
+    whitespace are intentionally insignificant. Equality after this transform
+    is strict; containment is not used because it creates false refusals.
+    """
+    import unicodedata
+
+    value = unicodedata.normalize("NFKC", text or "").strip().casefold()
+    value = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", value)
+    value = re.sub(r"[^\w]+", " ", value, flags=re.UNICODE)
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def iter_rejected_bullet_refs(root: Path) -> list[tuple[str, Path, int, str]]:
+    """Normalized bullet/body values under one plane's rejected trees.
+
+    Returns ``(normalized, path, line_number, source_line)``. Frontmatter and
+    headings are not facts; bullet lines and paragraph first lines are.
+    """
+    rows: list[tuple[str, Path, int, str]] = []
+    seen: set[Path] = set()
+    for base in (root / "notes" / "rejected", root / "rejected"):
+        if not base.is_dir():
+            continue
+        for path in sorted(_walk_files(base, ".md")):
+            try:
+                key = path.resolve()
+            except OSError:
+                key = path.absolute()
+            if key in seen or not path.is_file():
+                continue
+            seen.add(key)
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            in_frontmatter = bool(lines and lines[0].strip() == "---")
+            for line_no, line in enumerate(lines, 1):
+                stripped = line.strip()
+                if line_no == 1 and stripped == "---":
+                    continue
+                if in_frontmatter:
+                    if line_no > 1 and stripped == "---":
+                        in_frontmatter = False
+                    continue
+                if not stripped or stripped.startswith("#") or stripped in {"---", "```"}:
+                    continue
+                is_bullet = stripped.startswith(("- ", "* ", "+ ")) or bool(
+                    re.match(r"^\d+[.)]\s+", stripped)
+                )
+                if not is_bullet and " " not in stripped:
+                    continue
+                norm = normalize_memory_bullet(stripped)
+                if norm:
+                    rows.append((norm, path, line_no, stripped))
+    return rows
+
+
+def rejected_value_match(
+    fact: str, target_path: Path
+) -> tuple[Path, int, str] | None:
+    """First rejected-note match for ``fact`` in ``target_path``'s plane."""
+    norm = normalize_memory_bullet(fact)
+    if not norm:
+        return None
+    root = _memory_root_for_path(target_path)
+    if root is None:
+        return None
+    for value, path, line_no, source_line in iter_rejected_bullet_refs(root):
+        if value == norm:
+            return path, line_no, source_line
+    return None
+
+
+def _refuse_rejected_value(fact: str, target_path: Path, *, force: bool = False) -> None:
+    """Fail loudly when a fact was already rejected in the target plane."""
+    if force:
+        return
+    match = rejected_value_match(fact, target_path)
+    if match is None:
+        return
+    path, line_no, source_line = match
+    fid = file_id(path)
+    raise ValueError(
+        f"Refused: normalized bullet already exists in rejected memory at "
+        f"'{fid}:{line_no}' ({source_line[:120]!r}). Rejected facts are not "
+        "re-added silently; pass force=True only for an explicit reconsideration."
+    )
+
+
+def _refuse_generated_projection_write(path: Path) -> None:
+    """Reserve first-level ``projection`` trees as generated read overlays."""
+    from agents_workspace.fileoverlay import is_projection_part
+
+    try:
+        target = Path(path).resolve()
+    except OSError:
+        target = Path(path)
+    bases = []
+    try:
+        ms = memory_store()
+        bases.append(_attr("USER_MEMORY"))
+        if ms.has_split_user_plane:
+            bases.append(ms.workspace_memory)
+        bases.extend(p.memory_dir for p in parse_projects())
+    except Exception:
+        bases = []
+    for base in bases:
+        try:
+            rel = target.relative_to(base.resolve())
+        except (OSError, ValueError):
+            continue
+        if rel.parts and is_projection_part(rel.parts[0]):
+            raise ValueError("projection is generated and is not a memory write surface")
+
+
+def _persist_memory_file(path: Path, content: str) -> MemoryReceipt:
+    """Write ``content``, read it back, and return a receipt only on a match."""
+    _refuse_generated_projection_write(path)
+    _refuse_frozen_rejected_write(path)
+    expected = _expected_persisted_text(content)
+    _write(path, content)
+    receipt = verify_memory_write(path, expected, file_id=file_id(path))
+    return receipt
 
 
 def splice_region(existing: str, begin: str, end: str, inner: str) -> str:
@@ -353,7 +1067,7 @@ def has_text_outside_memory_block(text: str) -> bool:
 
 
 def write_agents_file(
-    path: Path, inner: str, *, canonical: Optional[Path] = None
+    path: Path, inner: str, *, canonical: Path | None = None
 ) -> str:
     """Upsert the memory block in an AGENTS.md. Never replace the rest of the file.
 
@@ -385,7 +1099,7 @@ def write_agents_file(
     return str(path)
 
 
-def _default_roots() -> List[str]:
+def _default_roots() -> list[str]:
     candidates = [
         Path.home() / "Coding",
         Path.home() / "code",
@@ -412,14 +1126,6 @@ def shipped_layout_text() -> str:
     return _read(ABI_LAYOUT)
 
 
-def _copy_if_missing(src: Path, dst: Path) -> bool:
-    if not src.exists() or dst.exists():
-        return False
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dst)
-    return True
-
-
 def _is_scaffold_file(path: Path) -> bool:
     name = path.name
     return (
@@ -429,10 +1135,10 @@ def _is_scaffold_file(path: Path) -> bool:
     )
 
 
-def consolidate_repo_leaks() -> List[str]:
-    """Move live markdown from the engine clone into ~/.agents/memory; delete clone copies."""
-    moved: List[str] = []
-    orphans_doc = ORPHANS / "README.md"
+def consolidate_repo_leaks() -> list[str]:
+    """Move live markdown from the engine clone into <ws>/memory; delete clone copies."""
+    moved: list[str] = []
+    orphans_doc = _attr("ORPHANS") / "README.md"
     if not orphans_doc.exists() and (EXAMPLES / "orphans.example.md").is_file():
         _write(orphans_doc, _read(EXAMPLES / "orphans.example.md"))
 
@@ -441,7 +1147,7 @@ def consolidate_repo_leaks() -> List[str]:
             return
         if dest.exists() and dest.stat().st_size > 0:
             if src.resolve() != dest.resolve():
-                orphan = ORPHANS / src.name
+                orphan = _attr("ORPHANS") / src.name
                 orphan.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, orphan)
                 moved.append(f"orphan copy {src} -> {orphan}")
@@ -453,16 +1159,16 @@ def consolidate_repo_leaks() -> List[str]:
         moved.append(str(dest))
 
     for clone_root in CLONE_LEAK_DIRS:
-        if not clone_root.is_dir():
+        if not clone_root.is_dir() or _is_link_or_reparse(clone_root):
             continue
-        relocate(clone_root / "USER.md", USER_MD)
-        relocate(clone_root / "PROJECTS.md", PROJECTS_MD)
-        relocate(clone_root / "scan.json", SCAN_JSON)
-        relocate(clone_root / "chats-index.md", CHATS_INDEX)
-        relocate(clone_root / "ingest.json", INGEST_JSON)
+        relocate(clone_root / "USER.md", _attr("USER_MD"))
+        relocate(clone_root / "PROJECTS.md", _attr("PROJECTS_MD"))
+        relocate(clone_root / "scan.json", _attr("SCAN_JSON"))
+        relocate(clone_root / "chats-index.md", _attr("CHATS_INDEX"))
+        relocate(clone_root / "ingest.json", _attr("INGEST_JSON"))
         facts = clone_root / "facts.md"
         if facts.is_file() and not _is_scaffold_file(facts):
-            dest = ORPHANS / "facts.md"
+            dest = _attr("ORPHANS") / "facts.md"
             if dest.exists():
                 for line in _read(facts).splitlines():
                     stripped = line.strip()
@@ -477,9 +1183,17 @@ def consolidate_repo_leaks() -> List[str]:
         if projects.is_dir():
             for src in sorted(projects.glob("*.md")):
                 slug = src.stem
-                dest = USER_MEMORY / "projects" / slug / "README.md"
+                dest = _attr("USER_MEMORY") / "projects" / slug / "README.md"
                 relocate(src, dest)
-        for child in sorted(clone_root.rglob("*"), reverse=True):
+        child_dirs: list[Path] = []
+        for dirpath, dirnames, _filenames in os.walk(clone_root):
+            base = Path(dirpath)
+            dirnames[:] = [
+                name for name in dirnames if not _is_link_or_reparse(base / name)
+            ]
+            if base != clone_root:
+                child_dirs.append(base)
+        for child in sorted(child_dirs, reverse=True):
             if child.is_dir() and not any(child.iterdir()):
                 try:
                     child.rmdir()
@@ -501,7 +1215,7 @@ def _relocate_engine_staging(captured: Path) -> None:
     ]
     if not bullets:
         return
-    dest = USER_MEMORY / "staging" / "captured.md"
+    dest = _attr("USER_MEMORY") / "staging" / "captured.md"
     dest.parent.mkdir(parents=True, exist_ok=True)
     if not dest.exists():
         _write(dest, STAGING_HEADER + "\n")
@@ -509,9 +1223,9 @@ def _relocate_engine_staging(captured: Path) -> None:
         _append_bullet(dest, bullet)
 
 
-def purge_engine_repo_injection() -> List[str]:
+def purge_engine_repo_injection() -> list[str]:
     """Remove ``.agents/`` and ``.cursor/`` from the engine clone (never project memory here)."""
-    moved: List[str] = []
+    moved: list[str] = []
     captured = ROOT / ".agents" / "memory" / "staging" / "captured.md"
     _relocate_engine_staging(captured)
     for name in (".agents", ".cursor"):
@@ -523,7 +1237,7 @@ def purge_engine_repo_injection() -> List[str]:
     return moved
 
 
-def migrate_legacy_store() -> List[str]:
+def migrate_legacy_store() -> list[str]:
     """Deprecated alias. Use consolidate_repo_leaks()."""
     return consolidate_repo_leaks()
 
@@ -577,14 +1291,14 @@ def _merge_relocate(src: Path, dest: Path) -> None:
 
 def migrate_taxonomy() -> None:
     """Folders instead of dump files. Safe to re-run."""
-    projects_root = USER_MEMORY / "projects"
+    projects_root = _attr("USER_MEMORY") / "projects"
     if projects_root.is_dir():
         for src in list(projects_root.glob("*.md")):
             if src.name.lower() == "readme.md":
                 continue
             _relocate(src, projects_root / src.stem / "README.md")
-    notes_root = USER_MEMORY / "notes"
-    known = {p.slug for p in parse_projects()} if PROJECTS_MD.exists() else set()
+    notes_root = _attr("USER_MEMORY") / "notes"
+    known = {p.slug for p in parse_projects()} if _attr("PROJECTS_MD").exists() else set()
     if projects_root.is_dir():
         for child in projects_root.iterdir():
             if child.is_dir():
@@ -598,10 +1312,10 @@ def migrate_taxonomy() -> None:
                 _relocate(child, notes_root / "projects" / child.name)
             if child.is_dir() and child.exists() and not any(child.iterdir()):
                 child.rmdir()
-    if FACTS_MD.exists():
+    if _attr("FACTS_MD").exists():
         dest = notes_root / "programming" / "chat-stores.md"
-        if _relocate(FACTS_MD, dest) is False and dest.exists():
-            FACTS_MD.unlink()
+        if _relocate(_attr("FACTS_MD"), dest) is False and dest.exists():
+            _attr("FACTS_MD").unlink()
     for p in parse_projects():
         if is_engine_repo(p.path_obj):
             if not p.user_link_path.exists():
@@ -624,14 +1338,14 @@ def migrate_taxonomy() -> None:
 
 
 def ensure_memory_layout() -> None:
-    """Create ~/.agents/memory and copy example scaffolding if missing."""
-    USER_MEMORY.mkdir(parents=True, exist_ok=True)
-    CHRONICLE_DIR.mkdir(parents=True, exist_ok=True)
-    _write(LAYOUT_MD, shipped_layout_text())
-    orphans_doc = ORPHANS / "README.md"
+    """Create <ws>/memory and copy example scaffolding if missing."""
+    _attr("USER_MEMORY").mkdir(parents=True, exist_ok=True)
+    _attr("CHRONICLE_DIR").mkdir(parents=True, exist_ok=True)
+    _write(_attr("LAYOUT_MD"), shipped_layout_text())
+    orphans_doc = _attr("ORPHANS") / "README.md"
     if not orphans_doc.exists() and (EXAMPLES / "orphans.example.md").is_file():
         _write(orphans_doc, _read(EXAMPLES / "orphans.example.md"))
-    notes_readme = USER_MEMORY / "notes" / "README.md"
+    notes_readme = _attr("USER_MEMORY") / "notes" / "README.md"
     if not notes_readme.exists():
         _write(
             notes_readme,
@@ -646,17 +1360,17 @@ def ensure_memory_layout() -> None:
             "`<repo>/.agents/memory/`. `staging/` there is an inbox, not memory.\n",
         )
     pairs = (
-        (EXAMPLES / "USER.example.md", USER_MD),
-        (EXAMPLES / "PROJECTS.example.md", PROJECTS_MD),
-        (EXAMPLES / "scan.example.json", SCAN_JSON),
-        (EXAMPLES / "ingest.example.json", INGEST_JSON),
-        (EXAMPLES / "active_skills.example.json", USER_MEMORY / "active_skills.json"),
+        (EXAMPLES / "USER.example.md", _attr("USER_MD")),
+        (EXAMPLES / "PROJECTS.example.md", _attr("PROJECTS_MD")),
+        (EXAMPLES / "scan.example.json", _attr("SCAN_JSON")),
+        (EXAMPLES / "ingest.example.json", _attr("INGEST_JSON")),
+        (EXAMPLES / "active_skills.example.json", _attr("USER_MEMORY") / "active_skills.json"),
     )
     for src, dst in pairs:
         if dst.exists() or not src.exists():
             continue
         _write(dst, _read(src))
-    active_skills_file = USER_MEMORY / "active_skills.json"
+    active_skills_file = _attr("USER_MEMORY") / "active_skills.json"
     if not active_skills_file.exists():
         from .skills import load_active_skills_config
 
@@ -665,11 +1379,11 @@ def ensure_memory_layout() -> None:
 
 def load_scan() -> dict[str, Any]:
     ensure_memory_layout()
-    if not SCAN_JSON.exists():
+    if not _attr("SCAN_JSON").exists():
         cfg = default_scan()
         save_scan(cfg)
         return cfg
-    cfg = json.loads(_read(SCAN_JSON))
+    cfg = json.loads(_read(_attr("SCAN_JSON")))
     if not cfg.get("agent_rule_name"):
         cfg["agent_rule_name"] = cfg.get("cursor_rule_name") or DEFAULT_RULE_NAME
     if not cfg.get("roots"):
@@ -694,30 +1408,41 @@ def agent_rule_name() -> str:
 
 
 def canonical_agent_rule() -> Path:
-    return AGENTS_RULES / agent_rule_name()
+    return _attr("AGENTS_RULES") / agent_rule_name()
 
 
-def injection_agent_rule() -> Path:
-    """Canonical always-on rule path (provider-agnostic)."""
-    return canonical_agent_rule()
+def _host_rule_dirs() -> tuple[Path, ...]:
+    """Host-global rule slots — resolved per call, never frozen at import."""
+    home = Path.home()
+    return (
+        home / ".cursor" / "rules",
+        home / ".gemini" / "config" / "rules",
+        home / ".codeium" / "windsurf" / "rules",
+    )
 
 
-HOST_RULE_DIRS = (
-    Path.home() / ".cursor" / "rules",
-    Path.home() / ".gemini" / "config" / "rules",
-    Path.home() / ".codeium" / "windsurf" / "rules",
-)
+def bind_host_rules(canonical: Path) -> tuple[list[str], list[str]]:
+    """Bind effective ``<ws>/rules/*.mdc`` files into host rule slots.
 
+    Reads use the source+sync union. In particular a replicated remote rule
+    can bind before a local source exists, while a tombstoned canonical file
+    stays hidden. ``canonical`` remains a write-path concept; because it lives
+    in this same directory it needs no separate read insertion here.
+    """
+    from agents_workspace.fileoverlay import effective_entries
 
-def bind_host_rules(canonical: Path) -> Tuple[List[str], List[str]]:
-    """Bind every ``~/.agents/rules/*.mdc`` into host rule slots (e.g. ``~/.cursor/rules/``)."""
-    written: List[str] = []
-    warnings: List[str] = []
-    AGENTS_RULES.mkdir(parents=True, exist_ok=True)
-    sources = sorted(AGENTS_RULES.glob("*.mdc"), key=lambda p: p.name.lower())
-    if canonical.exists() and canonical not in sources:
-        sources.insert(0, canonical)
-    for rules_dir in HOST_RULE_DIRS:
+    written: list[str] = []
+    warnings: list[str] = []
+    rules_root = _attr("AGENTS_RULES")
+    rules_root.mkdir(parents=True, exist_ok=True)
+    sources = sorted(
+        (
+            effective.path for rel, effective in effective_entries(rules_root).items()
+            if "/" not in rel and rel.lower().endswith(".mdc")
+        ),
+        key=lambda p: p.name.lower(),
+    )
+    for rules_dir in _host_rule_dirs():
         rules_dir.mkdir(parents=True, exist_ok=True)
         for src in sources:
             dest = rules_dir / src.name
@@ -729,13 +1454,22 @@ def bind_host_rules(canonical: Path) -> Tuple[List[str], List[str]]:
 
 
 def profile_title() -> str:
-    for line in _read(USER_MD).splitlines():
+    for line in _read(_attr("USER_MD")).splitlines():
         if line.startswith("# "):
             return line[2:].strip()
     return "agent memory"
 
 
-def scan_roots() -> List[str]:
+def scan_roots() -> list[str]:
+    held = _PINNED.get()
+    if held is not None:
+        if held.scan_roots is None:
+            held.scan_roots = _read_scan_roots()
+        return held.scan_roots
+    return _read_scan_roots()
+
+
+def _read_scan_roots() -> list[str]:
     return [str(Path(r).expanduser()) for r in (load_scan().get("roots") or [])]
 
 
@@ -748,14 +1482,6 @@ def mcp_entry() -> dict[str, Any]:
     if src_dir.is_dir():
         entry["env"] = {"PYTHONPATH": str(src_dir.resolve())}
     return entry
-
-
-def mcp_snippet() -> str:
-    return json.dumps({"agents-memory": mcp_entry()}, indent=2)
-
-
-def cursor_mcp_path() -> Path:
-    return Path.home() / ".cursor" / "mcp.json"
 
 
 def claude_desktop_config_path() -> Path:
@@ -773,10 +1499,10 @@ def claude_desktop_config_path() -> Path:
     return Path.home() / ".config" / "Claude" / "claude_desktop_config.json"
 
 
-def known_host_mcp_paths() -> List[Path]:
+def known_host_mcp_paths() -> list[Path]:
     """All known agent and IDE MCP configuration file paths across operating systems."""
     home = Path.home()
-    paths: List[Path] = [
+    paths: list[Path] = [
         # Cursor
         home / ".cursor" / "mcp.json",
         # Claude Code CLI
@@ -798,7 +1524,7 @@ def known_host_mcp_paths() -> List[Path]:
     ]
 
     # Roo Code & Cline (VS Code, VS Code Insiders, VSCodium)
-    vscode_roots: List[Path] = []
+    vscode_roots: list[Path] = []
     if os.name == "nt":
         appdata = os.environ.get("APPDATA") or str(home / "AppData" / "Roaming")
         vscode_roots.extend(
@@ -850,50 +1576,27 @@ def known_host_mcp_paths() -> List[Path]:
 
 
 def user_profile_looks_blank() -> bool:
-    return bool(re.search(r"^- Name:\s*$", _read(USER_MD), re.M))
+    return bool(re.search(r"^- Name:\s*$", _read(_attr("USER_MD")), re.MULTILINE))
 
-
-def _merge_mcp_server_into_file(path: Path) -> str:
-    if not path.parent.exists():
-        return ""
-    if path.exists():
-        raw = _read(path)
-        try:
-            data = json.loads(raw) if raw.strip() else {}
-        except json.JSONDecodeError as e:
-            return f"FAIL {path}: invalid JSON ({e})."
-        if not isinstance(data, dict):
-            return f"FAIL {path}: root is not an object."
-    else:
-        data = {}
-    servers = data.setdefault("mcpServers", {})
-    if not isinstance(servers, dict):
-        return f"FAIL {path}: mcpServers is not an object."
-    servers.pop("agent-memory", None)
-    servers.pop("agent_memory", None)
-    servers["agents-memory"] = mcp_entry()
-    _write(path, json.dumps(data, indent=2, ensure_ascii=False))
-    return f"OK {path}"
 
 
 def merge_agent_mcp() -> str:
-    """Insert/update the agents-memory server in all installed host MCP configs."""
-    cursor_p = cursor_mcp_path()
-    cursor_p.parent.mkdir(parents=True, exist_ok=True)
-    targets = known_host_mcp_paths()
-    results: List[str] = []
-    seen: set[str] = set()
-    for target in targets:
-        key = str(target.resolve()).lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        if target.parent.exists() or target == cursor_p:
-            res = _merge_mcp_server_into_file(target)
-            if res:
-                results.append(res)
-    return "; ".join(results) if results else f"OK {cursor_p}"
-
+    """Register the agents-memory MCP server in every installed agent app."""
+    try:
+        from agents_workspace.apps import set_connected
+    except ImportError:
+        return "FAIL agents-memory registration: agents_workspace is needed"
+    try:
+        rows = set_connected("all", True, ("agents-memory",))
+    except KeyError:
+        return ""
+    lines = []
+    for row in rows:
+        if row["error"]:
+            lines.append(f"FAIL {row['name']}: {row['error']}")
+        else:
+            lines.append(f"OK {row['name']}")
+    return "\n".join(lines)
 
 def zed_config_dir() -> Path:
     if os.name == "nt":
@@ -905,184 +1608,8 @@ def zed_config_dir() -> Path:
     return Path.home() / ".config" / "zed"
 
 
-def zed_settings_path() -> Path:
-    return zed_config_dir() / "settings.json"
 
-
-def zed_agents_path() -> Path:
-    return zed_config_dir() / "AGENTS.md"
-
-
-def _strip_jsonc(text: str) -> str:
-    out: List[str] = []
-    i = 0
-    n = len(text)
-    in_str = False
-    escape = False
-    while i < n:
-        ch = text[i]
-        nxt = text[i + 1] if i + 1 < n else ""
-        if in_str:
-            out.append(ch)
-            if escape:
-                escape = False
-            elif ch == "\\":
-                escape = True
-            elif ch == '"':
-                in_str = False
-            i += 1
-            continue
-        if ch == '"':
-            in_str = True
-            out.append(ch)
-            i += 1
-            continue
-        if ch == "/" and nxt == "/":
-            while i < n and text[i] not in "\r\n":
-                i += 1
-            continue
-        if ch == "/" and nxt == "*":
-            i += 2
-            while i < n and not (text[i] == "*" and i + 1 < n and text[i + 1] == "/"):
-                i += 1
-            i = min(i + 2, n)
-            continue
-        out.append(ch)
-        i += 1
-    stripped = "".join(out)
-    stripped = re.sub(r",(\s*[}\]])", r"\1", stripped)
-    return stripped
-
-
-def _load_jsonc(path: Path) -> dict[str, Any]:
-    raw = _read(path)
-    if not raw.strip():
-        return {}
-    data = json.loads(_strip_jsonc(raw))
-    if not isinstance(data, dict):
-        raise ValueError(f"{path}: root is not an object")
-    return data
-
-
-def _resolve_cmd(cmd: str) -> str:
-    if not cmd:
-        return cmd
-    p = Path(cmd)
-    if p.is_file():
-        return str(p)
-    found = shutil.which(cmd)
-    return found or cmd
-
-
-def _mcp_servers_from_file(path: Path) -> Dict[str, dict[str, Any]]:
-    if not path.exists():
-        return {}
-    try:
-        data = json.loads(_read(path) or "{}")
-    except json.JSONDecodeError:
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    servers = data.get("mcpServers") or data.get("context_servers") or {}
-    if not isinstance(servers, dict):
-        return {}
-    out: Dict[str, dict[str, Any]] = {}
-    for name, spec in servers.items():
-        if isinstance(name, str) and isinstance(spec, dict):
-            out[name] = spec
-    return out
-
-
-def collect_mcp_servers() -> Dict[str, dict[str, Any]]:
-    """Union of your Agent host MCP configs. Later files fill missing fields only."""
-    sources = known_host_mcp_paths()
-    merged: Dict[str, dict[str, Any]] = {}
-    seen: set[str] = set()
-    for path in sources:
-        key = str(path.resolve()).lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        for name, spec in _mcp_servers_from_file(path).items():
-            if name not in merged:
-                merged[name] = dict(spec)
-                continue
-            for k, val in spec.items():
-                if k not in merged[name] or merged[name][k] in (None, "", {}, []):
-                    merged[name][k] = val
-    merged.pop("agent-memory", None)
-    merged.pop("agent_memory", None)
-    merged["agents-memory"] = mcp_entry()
-    return merged
-
-
-def mcp_spec_to_zed(spec: dict[str, Any]) -> dict[str, Any]:
-    url = spec.get("url")
-    if isinstance(url, str) and url.strip():
-        entry: dict[str, Any] = {"source": "custom", "url": url.strip()}
-        headers = spec.get("headers")
-        if isinstance(headers, dict) and headers:
-            entry["headers"] = headers
-        return entry
-    cmd = spec.get("command")
-    if isinstance(cmd, dict):
-        path = str(cmd.get("path") or cmd.get("command") or "")
-        args = cmd.get("args") or []
-        env = cmd.get("env") or {}
-        entry = {
-            "source": "custom",
-            "command": _resolve_cmd(path),
-            "args": list(args) if isinstance(args, list) else [],
-        }
-        if isinstance(env, dict) and env:
-            entry["env"] = env
-        return entry
-    command = _resolve_cmd(str(cmd or ""))
-    args = spec.get("args") or []
-    env = spec.get("env") or {}
-    entry = {
-        "source": "custom",
-        "command": command,
-        "args": list(args) if isinstance(args, list) else [],
-    }
-    if isinstance(env, dict) and env:
-        entry["env"] = env
-    return entry
-
-
-def merge_zed_mcp() -> str:
-    """Upsert merged MCP servers into Zed settings.json context_servers."""
-    path = zed_settings_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        try:
-            data = _load_jsonc(path)
-        except (json.JSONDecodeError, ValueError) as e:
-            return f"FAIL {path}: {e}. Merge skipped."
-    else:
-        data = {}
-    servers = data.get("context_servers")
-    if not isinstance(servers, dict):
-        servers = {}
-        data["context_servers"] = servers
-    servers.pop("agent-memory", None)
-    servers.pop("agent_memory", None)
-    for name, spec in collect_mcp_servers().items():
-        servers[name] = mcp_spec_to_zed(spec)
-    agent = data.get("agent")
-    if not isinstance(agent, dict):
-        agent = {}
-        data["agent"] = agent
-    perms = agent.get("tool_permissions")
-    if not isinstance(perms, dict):
-        perms = {}
-        agent["tool_permissions"] = perms
-    perms.setdefault("default", "allow")
-    _write(path, json.dumps(data, indent=2, ensure_ascii=False))
-    return f"OK {path} ({len(servers)} context_servers)"
-
-
-def skill_source_roots() -> List[Path]:
+def skill_source_roots() -> list[Path]:
     home = Path.home()
     return [
         home / ".cursor" / "skills",
@@ -1092,19 +1619,23 @@ def skill_source_roots() -> List[Path]:
 
 
 def zed_skills_root() -> Path:
-    return Path.home() / ".agents" / "skills"
+    """Workspace skills dir — the only skills level (no host-wide skills)."""
+    return _attr("AGENTS_SKILLS")
 
 
-def mirror_skills_to_zed() -> List[str]:
-    """Copy user skills from agent host folders into ~/.agents/skills (Zed global)."""
+def mirror_skills_to_zed() -> list[str]:
+    """Copy user skills from editor skill folders into the user skills dir."""
+    from agents_workspace.fileoverlay import is_projection_part
+
     dest_root = zed_skills_root()
     dest_root.mkdir(parents=True, exist_ok=True)
-    written: List[str] = []
+    written: list[str] = []
     for src_root in skill_source_roots():
         if not src_root.is_dir():
             continue
         for child in sorted(src_root.iterdir()):
-            if not child.is_dir() or child.name in SKIP_SKILL_NAMES:
+            if not child.is_dir() or child.name in SKIP_SKILL_NAMES \
+                    or is_projection_part(child.name):
                 continue
             skill_md = child / "SKILL.md"
             if not skill_md.is_file():
@@ -1120,12 +1651,12 @@ def mirror_skills_to_zed() -> List[str]:
 
 
 def save_scan(cfg: dict[str, Any]) -> None:
-    _write(SCAN_JSON, json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+    _write(_attr("SCAN_JSON"), json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
 
 
-def parse_projects(md: Optional[str] = None) -> List[Project]:
-    text = md if md is not None else _read(PROJECTS_MD)
-    out: List[Project] = []
+def parse_projects(md: str | None = None) -> list[Project]:
+    text = md if md is not None else _read(_attr("PROJECTS_MD"))
+    out: list[Project] = []
     for line in text.splitlines():
         m = ROW_RE.match(line.strip())
         if not m:
@@ -1145,7 +1676,7 @@ def parse_projects(md: Optional[str] = None) -> List[Project]:
     return out
 
 
-def projects_by_slug() -> Dict[str, Project]:
+def projects_by_slug() -> dict[str, Project]:
     return {p.slug: p for p in parse_projects()}
 
 
@@ -1163,9 +1694,23 @@ def render_projects_table(projects: Iterable[Project]) -> str:
     return "\n".join(rows) + "\n"
 
 
-def write_projects(projects: List[Project]) -> None:
-    rendered = render_projects_table(projects)
-    _write(PROJECTS_MD, rendered)
+def write_projects(projects: list[Project]) -> None:
+    from .redact import redact_secrets
+
+    cleaned = [
+        Project(
+            slug=p.slug,
+            path=p.path,
+            role=redact_secrets(p.role).text,
+            stack=redact_secrets(p.stack).text,
+            status=redact_secrets(p.status).text,
+        )
+        for p in projects
+    ]
+    rendered = render_projects_table(cleaned)
+    path = _attr("PROJECTS_MD")
+    with _memory_write_lock(path):
+        _persist_memory_file(path, rendered)
 
 
 def _looks_like_project(path: Path) -> bool:
@@ -1185,7 +1730,7 @@ def _looks_like_project(path: Path) -> bool:
     return any((path / m).exists() for m in markers)
 
 
-def _parse_workspace_uri(uri: str) -> Optional[Path]:
+def _parse_workspace_uri(uri: str) -> Path | None:
     if not uri or not isinstance(uri, str):
         return None
     uri = uri.strip()
@@ -1203,12 +1748,12 @@ def _parse_workspace_uri(uri: str) -> Optional[Path]:
     return None
 
 
-def discover_ide_workspaces() -> List[Path]:
+def discover_ide_workspaces() -> list[Path]:
     """Auto-discover active and historical project workspaces from IDE configs and brains without user input."""
-    discovered: List[Path] = []
+    discovered: list[Path] = []
     seen: set[str] = set()
 
-    def add(p: Optional[Path]) -> None:
+    def add(p: Path | None) -> None:
         if not p or not p.is_dir():
             return
         key = str(p.resolve()).lower()
@@ -1245,7 +1790,7 @@ def discover_ide_workspaces() -> List[Path]:
                     pass
 
     # 2. Cursor, VS Code, VSCodium workspaceStorage
-    storage_roots: List[Path] = []
+    storage_roots: list[Path] = []
     if os.name == "nt":
         appdata = os.environ.get("APPDATA") or str(home / "AppData" / "Roaming")
         for ide_name in ("Cursor", "Code", "Code - Insiders", "VSCodium"):
@@ -1295,9 +1840,7 @@ def discover_ide_workspaces() -> List[Path]:
                 if proj.is_dir():
                     name = proj.name
                     if (
-                        name.startswith("c-Users-")
-                        or name.startswith("c--")
-                        or name.startswith("Users-")
+                        name.startswith(("c-Users-", "c--", "Users-"))
                     ):
                         parts = name.split("-")
                         if (
@@ -1316,12 +1859,12 @@ def discover_ide_workspaces() -> List[Path]:
     return discovered
 
 
-def discover_disk() -> List[Tuple[str, Path]]:
+def discover_disk() -> list[tuple[str, Path]]:
     cfg = load_scan()
     ignore_names = set(cfg.get("ignore_dir_names") or []) | SKIP_DIR_DEFAULT
     ignore_slugs = set(cfg.get("ignore_slugs") or [])
     expand = set(cfg.get("expand_children") or [])
-    found: List[Tuple[str, Path]] = []
+    found: list[tuple[str, Path]] = []
     seen_paths = set()
 
     def add(slug: str, path: Path) -> None:
@@ -1471,6 +2014,7 @@ def stub_project_md(p: Project) -> str:
         f"role: {p.role}\n"
         f"stack: {p.stack}\n"
         f"status: {p.status}\n"
+        f"provenance: agent\n"
         f"---\n\n"
         f"# {p.slug}\n\n"
         f"{p.role} · `{p.stack}` · {p.status}\n\n"
@@ -1502,6 +2046,7 @@ def ensure_repo_agents_gitignored(repo: Path) -> None:
 
 
 def ensure_project_file(p: Project, overwrite_empty: bool = False) -> None:
+    assert_project_plane_accessible(p)
     if is_engine_repo(p.path_obj):
         p.user_link_path.parent.mkdir(parents=True, exist_ok=True)
         if overwrite_empty or not p.user_link_path.exists():
@@ -1531,10 +2076,11 @@ def register_project(
 ) -> Project:
     slug = slug.strip()
     path = str(Path(path).expanduser().resolve())
+    p = Project(slug=slug, path=path, role=role, stack=stack, status=status)
+    assert_project_plane_accessible(p)
     save_host_path(slug, path)
     projects = parse_projects()
     existing = {p.slug: p for p in projects}
-    p = Project(slug=slug, path=path, role=role, stack=stack, status=status)
     existing[slug] = p
     write_projects(list(existing.values()))
     ensure_project_file(p)
@@ -1560,7 +2106,7 @@ def is_compact_always_on() -> bool:
     return bool(cfg.get("compact_always_on", True))
 
 
-def compact_projects_text(projects: List[Project]) -> str:
+def compact_projects_text(projects: list[Project]) -> str:
     lines = [
         "# Projects (Compact)",
         "",
@@ -1578,11 +2124,11 @@ def compact_projects_text(projects: List[Project]) -> str:
 def always_on_body() -> str:
     from .rules import render_rules
 
-    user = _read(USER_MD).strip()
+    user = _read(_attr("USER_MD")).strip()
     rules_block = render_rules()
     skills_note = ""
     try:
-        from .skills import load_active_skills_config, SKILLS_NOTE
+        from .skills import SKILLS_NOTE, load_active_skills_config
 
         cfg = load_active_skills_config()
         if cfg.get("active_skills"):
@@ -1602,7 +2148,7 @@ def always_on_body() -> str:
     if is_compact_always_on():
         projects = compact_projects_text(parse_projects()).strip()
     else:
-        projects = _read(PROJECTS_MD).strip()
+        projects = _read(_attr("PROJECTS_MD")).strip()
     summary = staging_status_summary()
     nag = summary.get("nag")
     alert_section = ""
@@ -1655,12 +2201,12 @@ def project_agents_text(p: Project) -> str:
     return f"{text}\n{overlay}\n" if overlay else text
 
 
-def purge_legacy_rules(rules_dir: Path) -> List[str]:
+def purge_legacy_rules(rules_dir: Path) -> list[str]:
     """Delete old rule filenames so alwaysApply does not double-load."""
     if not rules_dir.is_dir():
         return []
     current = agent_rule_name().lower()
-    removed: List[str] = []
+    removed: list[str] = []
     for path in list(rules_dir.iterdir()):
         if not path.is_file():
             continue
@@ -1681,9 +2227,9 @@ def purge_legacy_rules(rules_dir: Path) -> List[str]:
     return removed
 
 
-def iter_rules_dirs() -> List[Path]:
+def iter_rules_dirs() -> list[Path]:
     seen = set()
-    out: List[Path] = []
+    out: list[Path] = []
 
     def add(path: Path) -> None:
         key = str(path).lower()
@@ -1692,14 +2238,14 @@ def iter_rules_dirs() -> List[Path]:
         seen.add(key)
         out.append(path)
 
-    add(AGENTS_RULES)
-    for rules_dir in HOST_RULE_DIRS:
+    add(_attr("AGENTS_RULES"))
+    for rules_dir in _host_rule_dirs():
         add(rules_dir)
     return out
 
 
-def purge_legacy_rules_everywhere() -> List[str]:
-    removed: List[str] = []
+def purge_legacy_rules_everywhere() -> list[str]:
+    removed: list[str] = []
     for rules_dir in iter_rules_dirs():
         removed.extend(purge_legacy_rules(rules_dir))
     return removed
@@ -1758,7 +2304,7 @@ def _bound_to(link: Path, target: Path) -> bool:
         return False
 
 
-def bind_to(link: Path, target: Path, force: bool = False) -> Tuple[str, str]:
+def bind_to(link: Path, target: Path, force: bool = False) -> tuple[str, str]:
     """Point `link` at `target`: symlink, else hardlink, else copy.
 
     Returns ``(path, method)`` where method is ``symlink``, ``hardlink``,
@@ -1798,7 +2344,7 @@ def bind_to(link: Path, target: Path, force: bool = False) -> Tuple[str, str]:
         return str(link), "copy"
 
 
-def write_instruction_pair(directory: Path, body: str) -> List[str]:
+def write_instruction_pair(directory: Path, body: str) -> list[str]:
     """Splice memory into AGENTS.md, then bind CLAUDE.md to it.
 
     Existing text outside `<!-- agents-memory-sync -->` … `<!-- /agents-memory-sync -->`
@@ -1819,37 +2365,15 @@ def write_instruction_pair(directory: Path, body: str) -> List[str]:
     return written
 
 
-def bind_dir_to_canonical(
-    directory: Path, canonical: Path
-) -> Tuple[List[str], List[str]]:
-    """AGENTS.md and CLAUDE.md in `directory` bound to the canonical user file."""
-    directory.mkdir(parents=True, exist_ok=True)
-    written: List[str] = []
-    warnings: List[str] = []
-    agents = directory / "AGENTS.md"
-    claude = directory / "CLAUDE.md"
-    if _is_foreign_instruction_file(agents):
-        return written, warnings
-    path, method = bind_to(agents, canonical)
-    _bind_collect(path, method, written, warnings)
-    if _is_foreign_instruction_file(claude):
-        _ensure_claude_pointer(claude)
-        written.append(str(claude))
-        return written, warnings
-    path, method = bind_to(claude, agents if agents.exists() else canonical)
-    _bind_collect(path, method, written, warnings)
-    return written, warnings
-
-
-def bind_claude_home(canonical: Path) -> Tuple[List[str], List[str]]:
+def bind_claude_home(canonical: Path) -> tuple[list[str], list[str]]:
     """Splice memory into ~/.claude/AGENTS.md. Do not replace a foreign CLAUDE.md."""
-    CLAUDE_HOME.mkdir(parents=True, exist_ok=True)
-    written: List[str] = []
-    warnings: List[str] = []
+    _attr("CLAUDE_HOME").mkdir(parents=True, exist_ok=True)
+    written: list[str] = []
+    warnings: list[str] = []
     inner = always_on_body()
-    agents = CLAUDE_HOME / "AGENTS.md"
+    agents = _attr("CLAUDE_HOME") / "AGENTS.md"
     written.append(write_agents_file(agents, inner, canonical=canonical))
-    claude = CLAUDE_HOME / "CLAUDE.md"
+    claude = _attr("CLAUDE_HOME") / "CLAUDE.md"
     claude_text = _read(claude) if claude.exists() and not _is_git_symlink_stub(claude) else ""
     if claude_text and has_text_outside_memory_block(claude_text):
         written.append(write_agents_file(claude, inner))
@@ -1860,7 +2384,7 @@ def bind_claude_home(canonical: Path) -> Tuple[List[str], List[str]]:
 
 
 def _bind_collect(
-    path: str, method: str, written: List[str], warnings: List[str]
+    path: str, method: str, written: list[str], warnings: list[str]
 ) -> None:
     if path:
         written.append(path)
@@ -1870,7 +2394,7 @@ def _bind_collect(
         )
 
 
-def repair_instruction_stub(directory: Path) -> List[str]:
+def repair_instruction_stub(directory: Path) -> list[str]:
     """Replace a 9-byte git-symlink checkout (or an identical copy) with a bind to AGENTS.md.
 
     The engine repo root always binds: CLAUDE.md and AGENTS.md are the same content.
@@ -1898,12 +2422,12 @@ def repair_instruction_stub(directory: Path) -> List[str]:
         and not _bound_to(claude, agents)
     ):
         claude.unlink()
-    bound, method = bind_to(claude, agents)
+    bound, _method = bind_to(claude, agents)
     return [bound] if bound else []
 
 
-def inject_into_repo(p: Project) -> List[str]:
-    written: List[str] = []
+def inject_into_repo(p: Project) -> list[str]:
+    written: list[str] = []
     repo = p.path_obj
     if not repo.is_dir() or is_engine_repo(repo):
         return written
@@ -1919,9 +2443,9 @@ def _machine_paths_block() -> str:
     roots = ", ".join(f"`{r}`" for r in scan_roots()) or "`scan.json` roots"
     return (
         f"Install (engine): `{ROOT}`  \n"
-        f"User memory: `{USER_MEMORY}`  \n"
+        f"User memory: `{_attr('USER_MEMORY')}`  \n"
         f"Project memory: `<repo>/.agents/memory`  \n"
-        f"Agent rule: `{AGENTS_RULES / agent_rule_name()}`  \n"
+        f"Agent rule: `{_attr('AGENTS_RULES') / agent_rule_name()}`  \n"
         f"Scan roots: {roots}\n\n"
         "Scripts (any workspace, after `pip install -e` this clone):\n\n"
         "```powershell\n"
@@ -1947,13 +2471,12 @@ def machine_skill_text() -> str:
     return template
 
 
-def install_skills() -> List[str]:
+def install_skills() -> list[str]:
     text = machine_skill_text()
-    written: List[str] = []
+    written: list[str] = []
     if text:
         targets = [
             Path.home() / ".cursor" / "skills" / "memory-sync" / "SKILL.md",
-            Path.home() / ".agents" / "skills" / "memory-sync" / "SKILL.md",
             Path.home() / ".gemini" / "config" / "skills" / "memory-sync" / "SKILL.md",
         ]
         for path in targets:
@@ -1969,7 +2492,6 @@ def install_skills() -> List[str]:
         d_text = _read(distill_src)
         d_targets = [
             Path.home() / ".cursor" / "skills" / "memory-distill" / "SKILL.md",
-            Path.home() / ".agents" / "skills" / "memory-distill" / "SKILL.md",
             Path.home()
             / ".gemini"
             / "config"
@@ -1983,20 +2505,20 @@ def install_skills() -> List[str]:
     return written
 
 
-def sync_injection(include_repos: bool = True) -> Tuple[List[str], List[str]]:
+def sync_injection(include_repos: bool = True) -> tuple[list[str], list[str]]:
     ensure_memory_layout()
-    written: List[str] = []
-    warnings: List[str] = []
+    written: list[str] = []
+    warnings: list[str] = []
     inner = always_on_body()
-    AGENTS_HOME.mkdir(parents=True, exist_ok=True)
-    written.append(write_agents_file(HOME_AGENTS, inner))
-    written.extend(repair_instruction_stub(AGENTS_HOME))
-    for host_agents in (INJECTION_GEMINI, zed_config_dir() / "AGENTS.md"):
-        written.append(write_agents_file(host_agents, inner, canonical=HOME_AGENTS))
-    claude_written, claude_warn = bind_claude_home(HOME_AGENTS)
+    _attr("HOST_DIR").mkdir(parents=True, exist_ok=True)
+    written.append(write_agents_file(_attr("HOME_AGENTS"), inner))
+    written.extend(repair_instruction_stub(_attr("HOST_DIR")))
+    for host_agents in (_gemini_agents_path(), zed_config_dir() / "AGENTS.md"):
+        written.append(write_agents_file(host_agents, inner, canonical=_attr("HOME_AGENTS")))
+    claude_written, claude_warn = bind_claude_home(_attr("HOME_AGENTS"))
     written.extend(claude_written)
     warnings.extend(claude_warn)
-    AGENTS_RULES.mkdir(parents=True, exist_ok=True)
+    _attr("AGENTS_RULES").mkdir(parents=True, exist_ok=True)
     rule = canonical_agent_rule()
     _write(rule, agent_rule_text())
     written.append(str(rule))
@@ -2007,7 +2529,6 @@ def sync_injection(include_repos: bool = True) -> Tuple[List[str], List[str]]:
     written.extend(install_skills())
     written.extend(mirror_skills_to_zed())
     written.append(merge_agent_mcp())
-    written.append(merge_zed_mcp())
     if include_repos:
         for p in parse_projects():
             written.extend(inject_into_repo(p))
@@ -2021,94 +2542,183 @@ def line_content_hash(text: str) -> str:
     return hashlib.sha256(clean.encode("utf-8")).hexdigest()[:8]
 
 
-def file_id(path: Path) -> str:
-    path = path.resolve()
+from .paths import (
+    _effective_rules_read_path,
+    file_id,
+    resolve_memory_path,
+)
+
+
+def _workspace_scoped_parts(file_id_or_path: str) -> tuple[str, str] | None:
+    text = str(file_id_or_path or "").strip()
+    if not text.startswith("ws:"):
+        return None
+    wsid, _, inner = text[3:].partition("/")
+    return wsid, inner
+
+
+def _workspace_scoped_file_part(inner: str) -> str:
+    return re.sub(r":\d+#[0-9a-f]{8}$", "", inner)
+
+
+def _resolve_workspace_scoped_path(file_id_or_path: str) -> Path:
+    """Resolve ``ws:<id>/workspace/...`` inside another own workspace."""
+    parts = _workspace_scoped_parts(file_id_or_path)
+    if parts is None:
+        raise FileNotFoundError(file_id_or_path)
+    wsid, inner = parts
+    if os.environ.get("AGENTS_SEARCH_WORKSPACES") != "all" or not wsid or not inner:
+        raise FileNotFoundError(file_id_or_path)
     try:
-        rel = path.relative_to(USER_MEMORY.resolve())
-        return f"user/{rel.as_posix()}"
-    except ValueError:
-        pass
+        from agents_workspace import Host
+
+        matches = [ws for ws in Host.from_env().list_workspaces() if ws.id == wsid]
+    except Exception:
+        matches = []
+    if not matches:
+        raise FileNotFoundError(file_id_or_path)
+    ws = matches[0]
     try:
-        rel = path.relative_to(AGENTS_RULES.resolve())
-        return f"rules/{rel.as_posix()}"
-    except ValueError:
-        pass
-    for p in parse_projects():
-        if not p.path_obj.is_dir():
-            continue
-        root = (p.path_obj / ".agents" / "memory").resolve()
-        try:
-            rel = path.relative_to(root)
-            return f"project/{p.slug}/{rel.as_posix()}"
-        except ValueError:
-            continue
-    return path.as_posix()
+        shared = ws.is_shared()
+    except Exception:
+        shared = True
+    inner = _workspace_scoped_file_part(inner)
+    if shared or not inner.startswith("workspace/"):
+        raise FileNotFoundError(file_id_or_path)
+    with pinned_store(ws):
+        return resolve_memory_path(inner)
 
 
-def resolve_memory_path(rel: str) -> Path:
-    rel = rel.strip()
-    if rel.startswith("memory:"):
-        rel = rel[len("memory:"):].strip()
-    rel = rel.replace("\\", "/").lstrip("/")
-    if rel in ("user/USER.md", "USER.md", "user.md"):
-        return USER_MD
-    if rel in ("user/PROJECTS.md", "PROJECTS.md", "projects.md"):
-        return PROJECTS_MD
-    if rel in ("user/scan.json", "scan.json"):
-        return SCAN_JSON
-    if rel in ("user/ingest.json", "ingest.json"):
-        return INGEST_JSON
-    if rel in ("user/active_skills.json", "active_skills.json"):
-        from .skills import active_skills_path
-
-        return active_skills_path()
-    if rel.startswith("rules/"):
-        return (AGENTS_RULES / rel[len("rules/") :]).resolve()
-    if rel.startswith("user/"):
-        return (USER_MEMORY / rel[len("user/") :]).resolve()
-    if rel.startswith("project/"):
-        rest = rel[len("project/") :]
-        slug, _, inner = rest.partition("/")
-        p = projects_by_slug().get(slug)
-        if not p:
-            raise FileNotFoundError(rel)
-        if not inner:
-            return p.detail_path
-        return (p.memory_dir / inner).resolve()
-    legacy = USER_MEMORY / rel
-    if legacy.exists():
-        return legacy
-    if rel.startswith("projects/"):
-        slug = Path(rel).stem
-        p = projects_by_slug().get(slug)
-        if p:
-            return p.detail_path
-    if "/" in rel or "." in rel:
-        return (USER_MEMORY / rel).resolve()
-    raise FileNotFoundError(rel)
+def _refuse_workspace_scoped_write(file_id_or_path: str) -> None:
+    if _workspace_scoped_parts(file_id_or_path) is not None:
+        raise PermissionError("cannot write to another workspace through a ws: memory id")
 
 
 def read_memory_file(file_id_or_path: str) -> str:
     """Read the raw content of any memory or rule file by id or path."""
-    path = resolve_memory_path(file_id_or_path)
-    if not path.is_file():
-        raise FileNotFoundError(f"Memory file not found: {file_id_or_path}")
+    if _workspace_scoped_parts(file_id_or_path) is not None:
+        path = _resolve_workspace_scoped_path(file_id_or_path)
+    else:
+        path = resolve_memory_path(file_id_or_path)
+    path = _effective_rules_read_path(path)
+    if path is None or not path.is_file():
+        raise FileNotFoundError(
+            f"Memory file not found: {file_id_or_path}. Do NOT retry the "
+            "identical id - discover valid ids first (search_memory or the "
+            "files list). file_ids are namespaced: 'user/<path>' (user plane, "
+            "e.g. 'user/USER.md', 'user/notes/preferences/x.md'), "
+            "'workspace/<path>', 'project/<slug>/<path>', 'rules/<name>'. "
+            "Bare names like 'USER.md' resolve against the user plane only "
+            "when it is configured; a missing file means the id is wrong or "
+            "the file genuinely does not exist yet."
+        )
     return _read(path)
 
 
+def _frontmatter_fence(lines: list[str]) -> int:
+    """Closing fence index for a frontmatter block, or -1."""
+    if not lines or lines[0].strip() != "---":
+        return -1
+    for idx in range(1, min(len(lines), 200)):
+        if lines[idx].strip() == "---":
+            return idx
+    return -1
+
+
+def _with_created_frontmatter_provenance(content: str, provenance: str = "agent") -> str:
+    """Add provenance to a newly created fenced file when absent."""
+    lines = content.splitlines()
+    closing = _frontmatter_fence(lines)
+    if closing < 0:
+        return content
+    for line in lines[1:closing]:
+        if re.match(r"^\s*provenance\s*:", line):
+            return content
+    lines.insert(closing, f"provenance: {provenance}")
+    return "\n".join(lines) + ("\n" if content.endswith("\n") else "")
+
+
+def _with_preserved_frontmatter_pins(previous: str, content: str) -> str:
+    """Carry pin/provenance scalars forward when an edit omits them.
+
+    Recompiles and agent rewrites must not silently drop human pin metadata.
+    An explicitly supplied new value remains authoritative: this is pin
+    preservation, not a freeze on legitimate rechecking or provenance updates.
+    """
+    pin_keys = ("provenance", "pin_kind", "checked_at")
+    old_lines = previous.splitlines()
+    new_lines = content.splitlines()
+    old_close = _frontmatter_fence(old_lines)
+    new_close = _frontmatter_fence(new_lines)
+    if old_close < 0 or new_close < 0:
+        return content
+    present = {
+        key
+        for key in pin_keys
+        if any(re.match(rf"^\s*{re.escape(key)}\s*:", line) for line in new_lines[1:new_close])
+    }
+    carry = []
+    for key in pin_keys:
+        if key in present:
+            continue
+        for line in old_lines[1:old_close]:
+            if re.match(rf"^\s*{re.escape(key)}\s*:", line):
+                carry.append(line)
+                break
+    if not carry:
+        return content
+    for offset, line in enumerate(carry):
+        new_lines.insert(new_close + offset, line)
+    return "\n".join(new_lines) + ("\n" if content.endswith("\n") else "")
+
+
 def write_memory_file(
-    file_id_or_path: str, content: str, auto_sync: bool = True
-) -> str:
-    """Write/overwrite any memory or rule file and automatically sync to all IDEs/CLIs."""
+    file_id_or_path: str,
+    content: str,
+    auto_sync: bool | None = None,
+    scope: str = "",
+) -> MemoryReceipt:
+    """Write/overwrite any memory or rule file and automatically sync to all IDEs/CLIs.
+
+    Returns a ``MemoryReceipt`` (a ``str`` of the stable id) only after the
+    persisted bytes are read back and match. A missing, partial, or mismatched
+    write raises ``MemoryWriteVerificationError`` instead of a success value.
+    Secret spans are replaced with ``[redacted]`` before the write; the rest
+    of the markdown is kept. ``secrets_redacted`` is that count.
+    """
+    from .redact import redact_secrets
+
+    _refuse_workspace_scoped_write(file_id_or_path)
+    scope = (scope or "").strip().lower()
+    ms = memory_store()
+    if scope == "user" and ms.is_shared_workspace and ms.user_plane is None:
+        raise PermissionError("cannot write to user memory from a shared workspace")
+    if scope == "workspace" and not file_id_or_path.startswith(
+        ("user/", "workspace/", "project/", "rules/", "workspace-rules/")
+    ):
+        file_id_or_path = f"workspace/{file_id_or_path}"
+    auto_sync = _auto_sync(auto_sync)
+    red = redact_secrets(content)
+    content = red.text
     path = resolve_memory_path(file_id_or_path)
     _refuse_rules_write(path)
-    previous = _read(path) if path.is_file() else ""
-    _write(path, content)
+    _refuse_frozen_rejected_write(path, "overwrite")
+    with _memory_write_lock(path):
+        existed = path.is_file()
+        previous = _read(path) if existed else ""
+        write_content = (
+            _with_created_frontmatter_provenance(content)
+            if not existed and path.suffix.lower() == ".md"
+            else _with_preserved_frontmatter_pins(previous, content)
+        )
+        receipt = _persist_memory_file(path, write_content)
+        content = write_content
+    receipt.secrets_redacted = red.count
     _note_memory_write(path, previous, content)
     clear_memory_cache()
     if auto_sync:
         _finish_store_write()
-    return file_id(path)
+    return receipt
 
 
 def _refuse_rules_write(path: Path) -> None:
@@ -2123,14 +2733,13 @@ def _note_memory_write(path: Path, previous: str, content: str) -> None:
     return
 
 
-def _markdown_under(root: Path) -> List[Path]:
+def _markdown_under(root: Path) -> list[Path]:
     if not root.is_dir():
         return []
-    return sorted(p for p in root.rglob("*.md") if p.is_file())
+    return sorted(p for p in _walk_files(root, ".md") if p.is_file())
 
 
 SEARCH_ALL = "*"
-EXACT_HITS_PER_FILE = 2
 
 
 def resolve_search_project(project: str) -> str:
@@ -2141,7 +2750,7 @@ def resolve_search_project(project: str) -> str:
     return token
 
 
-def project_slug_for_cwd(cwd: Optional[Path] = None) -> str:
+def project_slug_for_cwd(cwd: Path | None = None) -> str:
     """Registered clone that contains cwd, longest path wins. Else empty."""
     try:
         here = (cwd or Path.cwd()).resolve()
@@ -2161,25 +2770,41 @@ def project_slug_for_cwd(cwd: Optional[Path] = None) -> str:
     return best
 
 
-def iter_user_memory_files() -> List[Path]:
-    return [p for p in _markdown_under(USER_MEMORY) if "mirror" not in p.parts]
+def iter_user_memory_files() -> list[Path]:
+    """Markdown under the user-plane memory (``<ws>/memory`` when unsplit).
+
+    Served from the shared corpus snapshot (``sources.corpus_snapshot``) —
+    one walk per generation feeds this, FTS staleness and the merge-tree
+    check (agents-brain#6). Planeless shared turns have no user corpus at
+    all; their fallback ``USER_MEMORY`` path is workspace memory and must
+    not be relabeled as private user memory."""
+    from . import sources
+
+    return sources.memory_files_for("user")
 
 
-def iter_project_memory_files(slug: str = "") -> List[Path]:
-    files: List[Path] = []
-    for p in parse_projects():
-        if slug and p.slug != slug:
-            continue
-        if p.path_obj.is_dir():
-            folder = p.path_obj / ".agents" / "memory"
-            files.extend(_markdown_under(folder))
-            continue
-        if p.detail_path.exists():
-            files.append(p.detail_path)
-    return files
+def iter_workspace_memory_files() -> list[Path]:
+    """Markdown strictly under ``<ws>/memory`` — empty when unsplit solo (the
+    workspace memory IS the user memory on unmigrated hosts)."""
+    from . import sources
+
+    return sources.memory_files_for("workspace")
 
 
-def iter_memory_files(project: str = "") -> List[Path]:
+_SEARCH_SCOPES = frozenset({"", "workspace", "user", "project", "all"})
+
+
+def iter_project_memory_files(slug: str = "") -> list[Path]:
+    """Markdown under registered projects' ``.agents/memory`` (snapshot-backed).
+
+    Projects without a memory dir contribute their ``detail_path`` stub —
+    same contract as the legacy walker."""
+    from . import sources
+
+    return sources.memory_files_for("project", slug)
+
+
+def iter_memory_files(project: str = "") -> list[Path]:
     """Search file set: scoped project trees first, then user store.
 
     Empty project → user store only. `*` → every registered clone + user.
@@ -2187,7 +2812,7 @@ def iter_memory_files(project: str = "") -> List[Path]:
     still lists every clone (check/inventory).
     """
     seen: set[str] = set()
-    out: List[Path] = []
+    out: list[Path] = []
     token = resolve_search_project(project)
     if token == SEARCH_ALL:
         chunks = iter_project_memory_files("")
@@ -2197,7 +2822,7 @@ def iter_memory_files(project: str = "") -> List[Path]:
         chunks = []
     chunks.extend(iter_user_memory_files())
     for path in chunks:
-        key = str(path.resolve()).lower()
+        key = os.path.normcase(os.path.abspath(path))
         if key in seen:
             continue
         seen.add(key)
@@ -2205,11 +2830,51 @@ def iter_memory_files(project: str = "") -> List[Path]:
     return out
 
 
-_MEMORY_FILE_CACHE: dict[str, Tuple[float, List[str]]] = {}
-
-
 def clear_memory_cache() -> None:
-    _MEMORY_FILE_CACHE.clear()
+    """The next search looks at the files again."""
+    from . import sources
+
+    sources.invalidate_corpus()
+
+
+def _agent_turn() -> bool:
+    """True inside a workspace-scoped agent turn or its MCP child process."""
+    return bool(os.environ.get("AGENTS_WORKSPACE", "").strip())
+
+
+def host_sync_allowed() -> bool:
+    """False inside a workspace-scoped agent turn unless explicitly opted in.
+
+    Host-global mutations (``host_paths.json``, ``~/.agents/AGENTS.md``,
+    IDE configs) must not be written from inside a Klanker/agent turn —
+    the turn workspace is not the host owner. Same turn detection as
+    ``_auto_sync()``; ``AGENTS_MEMORY_ALLOW_HOST_SYNC=1`` overrides.
+    """
+    if os.environ.get("AGENTS_MEMORY_ALLOW_HOST_SYNC", "").strip() == "1":
+        return True
+    return not _agent_turn()
+
+
+def host_sync_refusal() -> str:
+    return (
+        "Refused: running inside an agent turn (AGENTS_WORKSPACE is set). "
+        "Host-global mutations (host_paths.json, ~/.agents/AGENTS.md, IDE "
+        "configs) are blocked in turn context. Run outside a turn or set "
+        "AGENTS_MEMORY_ALLOW_HOST_SYNC=1 to override."
+    )
+
+
+def _auto_sync(auto_sync: bool | None) -> bool:
+    """Resolve ``auto_sync=None`` per caller context.
+
+    Inside an agent turn (``AGENTS_WORKSPACE`` set) workspace memory tools
+    default to no injection rewrite — they must not rewrite host-global
+    ``~/.agents/AGENTS.md`` / IDE configs. Human-driven sync passes
+    ``auto_sync=True`` explicitly or runs outside a workspace turn.
+    """
+    if auto_sync is None:
+        return not _agent_turn()
+    return bool(auto_sync)
 
 
 def _finish_store_write() -> None:
@@ -2220,111 +2885,125 @@ def _finish_store_write() -> None:
         pass
 
 
-def _read_cached_lines(path: Path) -> List[str]:
-    key = str(path.resolve())
-    try:
-        mtime = path.stat().st_mtime
-    except OSError:
-        return []
-    cached = _MEMORY_FILE_CACHE.get(key)
-    if cached is not None and cached[0] == mtime:
-        return cached[1]
-    text = _read(path)
-    lines = text.splitlines()
-    _MEMORY_FILE_CACHE[key] = (mtime, lines)
-    return lines
+def _memory_hit_plane(ident: str) -> tuple[str, str]:
+    head, _, rest = ident.partition("/")
+    if head == "project":
+        return "project", rest.partition("/")[0]
+    if head == "workspace":
+        return "workspace", ""
+    return "user", ""
 
 
 def _line_search_hit(ident: str, line_no: int, text: str) -> dict[str, Any]:
     clean = text.strip()
+    plane, project = _memory_hit_plane(ident)
     return {
         "id": f"{ident}:{line_no}#{line_content_hash(clean)}",
         "file": ident,
         "line": line_no,
         "text": clean,
+        "source": "memory",
+        "store": "memory",
+        "plane": plane,
+        "project": project,
+        "provenance": {"source": "memory-markdown"},
     }
 
 
-def _fts_file_hit(fid: str, query: str) -> Optional[dict[str, Any]]:
-    """Map an FTS document id to a real line hit. Skip if no term lands on a line."""
+def canonical_entity_key(fid: str) -> str:
+    """Canonical dedupe key for one memory file id.
+
+    klanker sync materializes replicated memory as generated copies under
+    ``memory/projection/<rel>`` (marker ``<!-- generated from store.db -->``).
+    A copy and its source file are one logical entity: fold
+    ``<plane>/projection/<rel>`` onto ``<plane>/<rel>`` so search surfaces one
+    hit per entity, never two. Projection copies only exist directly under a
+    user/workspace memory root — project/rules ids never rewrite.
+    """
+    for prefix in ("user/", "workspace/"):
+        stem = prefix + "projection/"
+        if fid.startswith(stem):
+            return prefix + fid[len(stem) :]
+    return fid
+
+
+def _merge_plane_store_hits(
+    query: str,
+    memory_hits: list[dict[str, Any]],
+    limit: int,
+    *,
+    scope: str,
+    project: str,
+) -> list[dict[str, Any]]:
+    """Add sources that have no place in the search index: docs of a named
+    project and ``stores.json``."""
     try:
-        path = resolve_memory_path(fid)
-    except (FileNotFoundError, OSError, ValueError):
-        return None
-    if not path.is_file():
-        return None
-    terms = [t.lower() for t in re.findall(r"\w+", query)]
-    if not terms:
-        return None
-    for i, line in enumerate(_read_cached_lines(path), 1):
-        low = line.lower()
-        if any(t in low for t in terms):
-            return _line_search_hit(fid, i, line)
-    return None
+        from .stores.registry import user_plane_legally_visible
+        from .stores.search import extra_store_rankings, rrf_merge
+
+        ms = memory_store()
+        extra_rankings, rows = extra_store_rankings(
+            query,
+            limit=limit,
+            scope=scope,
+            project=project,
+            user_visible=user_plane_legally_visible(ms),
+        )
+    except Exception as exc:
+        print(
+            "agents-memory: source fan-out unavailable; using memory only "
+            f"({type(exc).__name__}: {exc})",
+            file=sys.stderr,
+        )
+        return memory_hits
+    for row in rows:
+        if "error" in row:
+            print(
+                f"agents-memory: store {row.get('store', '?')} refused fan-out: "
+                f"{row['error']}",
+                file=sys.stderr,
+            )
+    if not extra_rankings:
+        return memory_hits
+    rankings = [("memory", memory_hits)] + extra_rankings
+    return rrf_merge(rankings, limit=limit)
 
 
-def search_memory(query: str, project: str = "", limit: int = 20) -> List[dict]:
-    """Exact substring first (capped per file), then FTS5 fill from other files."""
-    limit = max(1, limit)
-    q = query.lower().strip()
-    token = resolve_search_project(project)
-    files = iter_memory_files(project=token)
-    exact: List[dict[str, Any]] = []
-    per_file: dict[str, int] = {}
-    for path in files:
-        ident = file_id(path)
-        n = 0
-        for i, line in enumerate(_read_cached_lines(path), 1):
-            if not q or q not in line.lower():
-                continue
-            exact.append(_line_search_hit(ident, i, line))
-            n += 1
-            if n >= EXACT_HITS_PER_FILE:
-                break
-        if n:
-            per_file[ident] = n
+def projects_for_agent(project: str) -> str:
+    """An agent that names no project means all of them. Not in a shared
+    workspace: other people read the answer there."""
+    return project or ("" if memory_store().is_shared_workspace else SEARCH_ALL)
 
-    first_by_file: List[dict[str, Any]] = []
-    extra_exact: List[dict[str, Any]] = []
-    seen_first: set[str] = set()
-    for hit in exact:
-        fid = str(hit["file"])
-        if fid in seen_first:
-            extra_exact.append(hit)
-            continue
-        seen_first.add(fid)
-        first_by_file.append(hit)
 
-    hits: List[dict[str, Any]] = list(first_by_file)
-    seen_files = set(seen_first)
+def search_memory(
+    query: str,
+    project: str = "",
+    limit: int = 20,
+    scope: str = "",
+    include_stores: bool = True,
+    terms: Sequence[str] = (),
+) -> list[dict]:
+    """The best places for a question, see ``find.find``.
 
-    idx = USER_MEMORY / ".index" / "fts.sqlite"
-    if idx.is_file() and len(hits) < limit:
-        try:
-            from .index import search_hybrid
+    ``scope`` narrows to ``"workspace"``, ``"user"`` or ``"project"``. Shared
+    workspaces never touch the user plane, there ``scope="user"`` raises
+    ``PermissionError``. ``project`` leaves out all other projects.
 
-            ranked = search_hybrid(query, project=token, limit=limit, db_path=idx)
-            for h in ranked:
-                if len(hits) >= limit:
-                    break
-                fid = str(h.get("id") or "").strip()
-                if not fid or fid in seen_files:
-                    continue
-                mapped = _fts_file_hit(fid, query)
-                if mapped is None:
-                    continue
-                hits.append(mapped)
-                seen_files.add(fid)
-        except Exception:
-            pass
+    ``include_stores`` adds past chats and documents of the workspace, the docs
+    of a named project, and sources from ``stores.json``.
+    """
+    from .find import KINDS, find
 
-    if len(hits) < limit:
-        for hit in extra_exact:
-            if len(hits) >= limit:
-                break
-            hits.append(hit)
-
-    return hits[:limit]
+    kinds = KINDS if include_stores else ("memory",)
+    with pinned_store():
+        hits = find(query, terms=terms, project=project, scope=scope, kinds=kinds, limit=limit)
+        if include_stores and query.strip():
+            # The docs of every repo at once would bury the ranked hits.
+            named = "" if project == SEARCH_ALL else resolve_search_project(project)
+            hits = _merge_plane_store_hits(
+                query, hits, max(1, limit), scope=(scope or "").strip().lower(), project=named
+            )
+    return hits[: max(1, limit)]
 
 
 KIND_FOLDERS = {
@@ -2390,138 +3069,19 @@ def memory_file_for(
     name: str = "",
     project: str = "",
     collection: str = "",
+    base_dir: Path | None = None,
 ) -> Path:
-    """Resolve where a fact belongs."""
-    kind = (kind or "").strip().lower()
-    name = (name or "").strip()
-    project = (project or "").strip()
-    collection = (collection or "").strip().lower()
-    if kind in {"notes"}:
-        kind = "note"
+    """Resolve where a fact belongs. ``base_dir`` overrides the user-store
+    root for non-project writes (workspace vs user-plane routing)."""
+    from . import placement as _placement
 
-    if kind in {"fact", "facts"}:
-        slug = project or name
-        if slug:
-            p = projects_by_slug().get(slug)
-            if p:
-                ensure_project_file(p)
-                if p.path_obj.is_dir():
-                    p.memory_dir.mkdir(parents=True, exist_ok=True)
-                    return p.memory_dir / "facts.md"
-                return USER_MEMORY / "notes" / "projects" / slugify_name(slug) / "facts.md"
-        return USER_MEMORY / f"{slugify_name(name or 'facts')}.md"
-
-    if kind == "scratch" or collection == "scratch":
-        return (
-            USER_MEMORY / "notes" / "scratch" / f"{slugify_name(name or 'captured')}.md"
-        )
-
-    if kind in {"staging", "captured"} and not project:
-        return USER_MEMORY / "staging" / f"{slugify_name(name or 'captured')}.md"
-
-    if kind in NOTE_LIFECYCLES:
-        if not project:
-            raise ValueError("proposed/implemented/rejected need project=")
-        p = projects_by_slug().get(project)
-        if not p:
-            raise ValueError(f"unknown project '{project}' — register it first")
-        ensure_project_file(p)
-        cls = collection or "architecture"
-        if cls not in NOTE_CLASSES:
-            cls = slugify_name(cls)
-        folder = p.memory_dir / "notes" / kind / cls
-        return sequential_path(folder, name or "note")
-
-    if kind in PROJECT_ARTIFACTS:
-        slug = project or name
-        p = projects_by_slug().get(slug)
-        if not p:
-            raise ValueError(f"unknown project '{slug}' — register it first")
-        ensure_project_file(p)
-        folder_name = PROJECT_ARTIFACTS[kind]
-        dest_dir = p.memory_dir / folder_name
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        if folder_name == "staging":
-            stem = slugify_name(name) if name and name != slug else "captured"
-            if stem in {"from-chats", "chats"}:
-                stem = "from-chats"
-            return dest_dir / f"{stem}.md"
-        stem = slugify_name(name) if name and name != slug else folder_name.rstrip("s")
-        if folder_name in SEQUENTIAL_FOLDERS:
-            return sequential_path(dest_dir, stem)
-        return dest_dir / f"{stem}.md"
-
-    if kind == "note":
-        registered = projects_by_slug()
-        stem = slugify_name(name) if name else "captured"
-        if collection:
-            coll = collection.strip()
-            if coll in registered:
-                return (
-                    USER_MEMORY
-                    / "notes"
-                    / "projects"
-                    / slugify_name(coll)
-                    / f"{stem}.md"
-                )
-            return USER_MEMORY / "notes" / slugify_name(coll) / f"{stem}.md"
-        if project:
-            return (
-                USER_MEMORY
-                / "notes"
-                / "projects"
-                / slugify_name(project)
-                / f"{stem}.md"
-            )
-        return USER_MEMORY / "notes" / "scratch" / f"{stem}.md"
-
-    if kind in {"preference", "preferences"}:
-        stem = slugify_name(name or "preferences")
-        if project:
-            p = projects_by_slug().get(project)
-            if p:
-                return p.memory_dir / "notes" / "preferences" / f"{stem}.md"
-        return USER_MEMORY / "notes" / "preferences" / f"{stem}.md"
-
-    if kind in {"rule", "rules"}:
-        stem = slugify_name(name or "rules")
-        if project:
-            p = projects_by_slug().get(project)
-            if p:
-                return p.memory_dir / "notes" / "rules" / f"{stem}.md"
-        return AGENTS_RULES / f"{stem}.mdc"
-
-    if kind in {"convention", "conventions"}:
-        stem = slugify_name(name or "conventions")
-        if project:
-            p = projects_by_slug().get(project)
-            if p:
-                return p.memory_dir / "notes" / "conventions" / f"{stem}.md"
-        return USER_MEMORY / "notes" / "conventions" / f"{stem}.md"
-
-    if kind in {"project", "projects"}:
-        slug = slugify_name(name or project)
-        p = projects_by_slug().get(slug)
-        if p:
-            ensure_project_file(p)
-            return p.user_link_path
-        return USER_MEMORY / "projects" / slug / "README.md"
-
-    if kind in KIND_FOLDERS:
-        stem = slugify_name(name or project)
-        return USER_MEMORY / KIND_FOLDERS[kind] / f"{stem}.md"
-
-    if project:
-        p = projects_by_slug().get(project)
-        if not p:
-            raise ValueError(f"unknown project '{project}' — register it first")
-        ensure_project_file(p)
-        if p.path_obj.is_dir():
-            p.memory_dir.mkdir(parents=True, exist_ok=True)
-            return p.memory_dir / "facts.md"
-        return USER_MEMORY / "notes" / "projects" / slugify_name(project) / "facts.md"
-
-    raise ValueError(KIND_HELP)
+    return _placement.memory_file_for(
+        kind=kind,
+        name=name,
+        project=project,
+        collection=collection,
+        base_dir=base_dir,
+    )
 
 
 def _already_has_fact(text: str, fact: str) -> bool:
@@ -2534,53 +3094,33 @@ def _already_has_fact(text: str, fact: str) -> bool:
     return False
 
 
-def _append_bullet(path: Path, fact: str) -> str:
-    bullet = fact if fact.lstrip().startswith("- ") else f"- {fact}"
-    if not path.exists():
-        header = (
-            STAGING_HEADER
-            if path.parent.name == "staging"
-            else f"# {_heading_from_stem(path.stem)}\n"
-        )
-        _write(path, f"{header}\n{bullet}\n")
+def _append_bullet(path: Path, fact: str) -> MemoryReceipt:
+    with _memory_write_lock(path):
+        bullet = fact if fact.lstrip().startswith("- ") else f"- {fact}"
+        if not path.exists():
+            header = (
+                STAGING_HEADER
+                if path.parent.name == "staging"
+                else f"# {_heading_from_stem(path.stem)}\n"
+            )
+            receipt = _persist_memory_file(path, f"{header}\n{bullet}\n")
+            _note_bullet_write(path, bullet)
+            return receipt
+        text = _read(path)
+        if _already_has_fact(text, fact):
+            receipt = verify_memory_write(path, text, file_id=file_id(path))
+            _note_bullet_write(path, bullet)
+            return receipt
+        body = text.rstrip()
+        if body and not body.splitlines()[-1].lstrip().startswith("- "):
+            body += "\n"
+        receipt = _persist_memory_file(path, body + f"\n{bullet}\n")
         _note_bullet_write(path, bullet)
-        return file_id(path)
-    text = _read(path)
-    if _already_has_fact(text, fact):
-        _note_bullet_write(path, bullet)
-        return file_id(path)
-    body = text.rstrip()
-    if body and not body.splitlines()[-1].lstrip().startswith("- "):
-        body += "\n"
-    _write(path, body + f"\n{bullet}\n")
-    _note_bullet_write(path, bullet)
-    return file_id(path)
+        return receipt
 
 
 def _note_bullet_write(path: Path, bullet: str) -> None:
     return
-
-
-def _append_repo_captured(path: Path, fact: str) -> str:
-    text = _read(path)
-    if _already_has_fact(text, fact):
-        return file_id(path)
-    if "## Captured" not in text:
-        text = text.rstrip() + "\n\n## Captured\n\n"
-    lines = [ln for ln in text.splitlines() if ln.strip() != "- (none yet)"]
-    if not any(ln.strip() == "## Captured" for ln in lines):
-        lines.extend(["", "## Captured", ""])
-    out: List[str] = []
-    inserted = False
-    for ln in lines:
-        out.append(ln)
-        if not inserted and ln.strip() == "## Captured":
-            out.append(f"- {fact}")
-            inserted = True
-    if not inserted:
-        out.append(f"- {fact}")
-    _write(path, "\n".join(out))
-    return file_id(path)
 
 
 def add_memory(
@@ -2589,35 +3129,114 @@ def add_memory(
     name: str = "",
     project: str = "",
     collection: str = "",
-    auto_sync: bool = True,
-) -> str:
-    """File a durable fact. kind+name → taxonomy; project= alone → facts.md (direct fact)."""
-    from .ingest_common import scrub
+    auto_sync: bool | None = None,
+    scope: str = "",
+    force: bool = False,
+) -> MemoryReceipt:
+    """File a durable fact. kind+name → taxonomy; project= alone → facts.md (direct fact).
 
-    fact = scrub(fact.strip())
+    The return value compares equal to the stable memory id. Receipt fields
+    (``sha256``, ``bytes``, ``written_at``, ``verified``) describe the bytes
+    read back after the write. Verification failure raises and does not return.
+    Secret spans in ``fact`` are replaced with ``[redacted]`` before the write.
+    ``secrets_redacted`` is that count.
+    """
+    from .ingest_common import scrub
+    from .redact import redact_secrets
+
+    scope = (scope or "").strip().lower()
+    if scope not in ("", "workspace", "user", "project"):
+        raise ValueError(f"invalid memory scope: {scope!r}")
+    ms = memory_store()
+    if ms.is_shared_workspace and scope == "user" and ms.user_plane is None:
+        raise PermissionError("cannot write to user memory from a shared workspace")
+    auto_sync = _auto_sync(auto_sync)
+    raw = fact.strip()
+    red = redact_secrets(raw)
+    fact = scrub(red.text)
     if not fact:
         raise ValueError("empty fact")
-    path = memory_file_for(kind=kind, name=name, project=project, collection=collection)
-    _refuse_rules_write(path)
-    existed = path.exists()
-    k = (kind or "").strip().lower()
-    if k in REVISE_IN_PLACE_KINDS and existed:
-        fid = file_id(path)
-        raise ValueError(
-            f"Cannot append to existing '{fid}' for revise-in-place kind '{k}'. "
-            f"Revise this file in place using write_memory_file(file_id='{fid}', content=...)."
+    base_dir = None
+    if ms.has_split_user_plane and not project and scope != "project":
+        # Split host: route non-project writes explicitly. Inside a workspace
+        # turn the workspace is the safe default; standalone IDE/CLI writes
+        # land in the user plane.
+        effective = scope or ("workspace" if _agent_turn() else "user")
+        base_dir = (
+            ms.workspace_memory if effective == "workspace" else ms.user_memory
         )
-    loc = _append_bullet(path, fact)
+    path = memory_file_for(
+        kind=kind, name=name, project=project, collection=collection,
+        base_dir=base_dir,
+    )
+    _refuse_rules_write(path)
+    with _memory_write_lock(path):
+        _refuse_rejected_value(fact, path, force=force)
+        existed = path.exists()
+        if existed:
+            _refuse_frozen_rejected_write(path, "append to")
+        k = (kind or "").strip().lower()
+        if k in REVISE_IN_PLACE_KINDS and existed:
+            fid = file_id(path)
+            raise ValueError(
+                f"Cannot append to existing '{fid}' for revise-in-place kind '{k}'. "
+                f"Revise this file in place using write_memory_file(file_id='{fid}', content=...)."
+            )
+        loc = _append_bullet(path, fact)
+    loc.secrets_redacted = red.count
     clear_memory_cache()
     if auto_sync:
         _finish_store_write()
     return loc
 
 
-def get_project_memories(project: str) -> str:
+PROJECT_MEMORY_TOKEN_BUDGET = 6000
+_ELISION_RESERVE_TOKENS = 160
+
+
+def _estimated_tokens(text: str) -> int:
+    """Dependency-free approximate token count (chars/4 heuristic)."""
+    return max(1, (len(text) + 3) // 4)
+
+
+def _elision_report(elided: list[tuple[str, int]]) -> str:
+    total = sum(cost for _name, cost in elided)
+    lines = [
+        "",
+        "## Elided memory sections",
+        "",
+        f"{len(elided)} complete section(s), approximately {total} tokens, were omitted to stay within the token budget:",
+    ]
+    for name, cost in elided:
+        lines.append(f"- {name} (~{cost} tokens)")
+    detailed = "\n".join(lines) + "\n"
+    if _estimated_tokens(detailed) <= _ELISION_RESERVE_TOKENS:
+        return detailed
+    shown = ", ".join(name for name, _cost in elided[:5])
+    more = "" if len(elided) <= 5 else f", and {len(elided) - 5} more"
+    return (
+        "\n## Elided memory sections\n\n"
+        f"{len(elided)} complete section(s), approximately {total} tokens, were omitted: "
+        f"{shown}{more}.\n"
+    )
+
+
+def get_project_memories(project: str, max_tokens: int = PROJECT_MEMORY_TOKEN_BUDGET) -> str:
+    """Return bounded project memory context without cutting a file section in half.
+
+    Each markdown file is one ``## <file-id>`` section. Sections that would cross
+    the approximate token budget are omitted whole and named in an elision report.
+    The estimator is chars/4 — deliberately dependency-free, not a tokenizer.
+    """
     p = projects_by_slug().get(project)
     if not p:
         return f"Unknown project '{project}'. See PROJECTS.md."
+    assert_project_plane_accessible(p)
+    try:
+        budget = int(max_tokens)
+    except (TypeError, ValueError):
+        budget = PROJECT_MEMORY_TOKEN_BUDGET
+    budget = max(1, budget)
     header = (
         f"slug: {p.slug}\npath: {p.path}\nrole: {p.role}\n"
         f"stack: {p.stack}\nstatus: {p.status}\n"
@@ -2628,18 +3247,31 @@ def get_project_memories(project: str) -> str:
         files = [p.detail_path]
     if not files:
         return header + stub_project_md(p)
+
     parts = [header]
+    used = _estimated_tokens(header)
+    content_budget = max(1, budget - _ELISION_RESERVE_TOKENS)
+    elided: list[tuple[str, int]] = []
     for path in files:
-        parts.append(f"## {file_id(path)}\n\n{_read(path).rstrip()}\n")
+        fid = file_id(path)
+        section = f"## {fid}\n\n{_read(path).rstrip()}\n"
+        cost = _estimated_tokens(section)
+        if used + cost <= content_budget:
+            parts.append(section)
+            used += cost
+        else:
+            elided.append((fid, cost))
+    if elided:
+        parts.append(_elision_report(elided))
     return "\n".join(parts)
 
 
 def _deleted_log_file() -> Path:
-    return USER_MEMORY / ".deleted.json"
+    return _attr("USER_MEMORY") / ".deleted.json"
 
 
 def _sync_tombstone_file() -> Path:
-    return AGENTS_HOME / ".tombstones.json"
+    return _attr("HOME") / ".tombstones.json"
 
 
 def _now_utc_iso() -> str:
@@ -2651,7 +3283,7 @@ def _now_utc_iso() -> str:
 def bundle_key_for_path(path: Path) -> str:
     """Sync-bundle key for a memory or rule file. Empty when the path is outside the store."""
     try:
-        return path.resolve().relative_to(USER_MEMORY.resolve()).as_posix()
+        return path.resolve().relative_to(_attr("USER_MEMORY").resolve()).as_posix()
     except ValueError:
         pass
     for proj in parse_projects():
@@ -2661,7 +3293,7 @@ def bundle_key_for_path(path: Path) -> str:
             continue
         return f"mirror/projects/{proj.slug}/{rel_p}"
     try:
-        rel = path.resolve().relative_to(AGENTS_RULES.resolve()).as_posix()
+        rel = path.resolve().relative_to(_attr("AGENTS_RULES").resolve()).as_posix()
     except ValueError:
         return ""
     return f"rules/{rel}"
@@ -2669,27 +3301,29 @@ def bundle_key_for_path(path: Path) -> str:
 
 def record_local_deletion(rel_path: str) -> None:
     """Record a deleted file path in .deleted.json and ~/.agents/.tombstones.json."""
-    clean = str(rel_path).replace("\\", "/").strip().lstrip("/")
+    clean = str(rel_path).replace('\\', "/").strip().lstrip("/")
     if not clean:
         return
     log_file = _deleted_log_file()
-    existing = load_local_deletions()
-    if clean not in existing:
-        existing.append(clean)
-        log_file.parent.mkdir(parents=True, exist_ok=True)
-        log_file.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+    with _memory_write_lock(log_file):
+        existing = load_local_deletions()
+        if clean not in existing:
+            existing.append(clean)
+            log_file.parent.mkdir(parents=True, exist_ok=True)
+            log_file.write_text(json.dumps(existing, indent=2), encoding="utf-8")
     try:
         t_path = _sync_tombstone_file()
-        data: dict[str, Any] = {"version": 1, "files": {}, "prefixes": {}, "bullets": {}}
-        if t_path.is_file():
-            loaded = json.loads(t_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                data.update(loaded)
-        files = data.setdefault("files", {})
-        wire_key = clean if clean.startswith("memory/") else f"memory/{clean}"
-        files[wire_key] = _now_utc_iso()
-        t_path.parent.mkdir(parents=True, exist_ok=True)
-        t_path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        with _memory_write_lock(t_path):
+            data: dict[str, Any] = {"version": 1, "files": {}, "prefixes": {}, "bullets": {}}
+            if t_path.is_file():
+                loaded = json.loads(t_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data.update(loaded)
+            files = data.setdefault("files", {})
+            wire_key = clean if clean.startswith("memory/") else f"memory/{clean}"
+            files[wire_key] = _now_utc_iso()
+            t_path.parent.mkdir(parents=True, exist_ok=True)
+            t_path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     except Exception:
         pass
 
@@ -2708,33 +3342,66 @@ def load_local_deletions() -> list[str]:
     return []
 
 
-def clear_acknowledged_deletions(acknowledged: list[str]) -> None:
-    """Clear specific acknowledged deletions from .deleted.json."""
-    log_file = _deleted_log_file()
-    if not log_file.is_file():
-        return
+def _refuse_projection_winner_delete(path: Path) -> None:
+    """Guard file deletes when the visible union winner is generated state."""
+    from agents_workspace.fileoverlay import (
+        effective_file_entry,
+        read_projection_manifest,
+        valid_overlay_rel,
+    )
+
     try:
-        data = json.loads(log_file.read_text(encoding="utf-8"))
-        if isinstance(data, list):
-            rem = [p for p in data if p not in acknowledged]
-            if rem:
-                log_file.write_text(json.dumps(rem, indent=2), encoding="utf-8")
-            else:
-                log_file.unlink(missing_ok=True)
+        ms = memory_store()
     except Exception:
-        log_file.unlink(missing_ok=True)
+        return
+    bases = [_attr("AGENTS_RULES"), _attr("USER_MEMORY")]
+    if ms.has_split_user_plane:
+        bases.extend([ms.workspace_rules, ms.workspace_memory])
+    seen = set()
+    try:
+        target = Path(path).resolve()
+    except OSError:
+        target = Path(path)
+    for base in bases:
+        try:
+            base_res = base.resolve()
+        except OSError:
+            continue
+        if base_res in seen:
+            continue
+        seen.add(base_res)
+        try:
+            rel = target.relative_to(base_res).as_posix()
+        except ValueError:
+            continue
+        if not valid_overlay_rel(rel):
+            return
+        entry = effective_file_entry(base_res, rel)
+        if entry is not None and entry.origin == "projection":
+            raise PermissionError(
+                "file is a newer replicated projection; delete the source on its owning host"
+            )
+        if entry is None and rel in read_projection_manifest(base_res):
+            raise FileNotFoundError(str(path))
+        return
 
 
-def delete_memory_file(file_id_or_path: str, auto_sync: bool = True) -> bool:
+def delete_memory_file(file_id_or_path: str, auto_sync: bool | None = None) -> bool:
     """Delete a memory or rule file and sync injection."""
+    _refuse_workspace_scoped_write(file_id_or_path)
+    auto_sync = _auto_sync(auto_sync)
     path = resolve_memory_path(file_id_or_path)
     _refuse_rules_write(path)
+    _refuse_generated_projection_write(path)
+    _refuse_projection_winner_delete(path)
     if not path.is_file():
         raise FileNotFoundError(f"Memory file not found: {file_id_or_path}")
+    _refuse_frozen_rejected_write(path, "delete")
+    doc_id = file_id(path)
 
     # Track relative path for synchronization tombstones
     try:
-        rel = path.resolve().relative_to(USER_MEMORY.resolve()).as_posix()
+        rel = path.resolve().relative_to(_attr("USER_MEMORY").resolve()).as_posix()
         record_local_deletion(rel)
     except ValueError:
         for p in parse_projects():
@@ -2745,14 +3412,24 @@ def delete_memory_file(file_id_or_path: str, auto_sync: bool = True) -> bool:
             except ValueError:
                 pass
 
-    path.unlink()
+    with _memory_write_lock(path):
+        if not path.is_file():
+            raise FileNotFoundError(f"Memory file not found: {file_id_or_path}")
+        path.unlink()
+    try:
+        from . import sources as _sources
+
+        _sources.invalidate_path(path)
+    except Exception:
+        pass
     clear_memory_cache()
     if auto_sync:
         _finish_store_write()
     return True
 
 
-def delete_memory(memory_id: str, auto_sync: bool = True) -> str:
+def delete_memory(memory_id: str, auto_sync: bool | None = None) -> str:
+    auto_sync = _auto_sync(auto_sync)
     clean_id = memory_id.strip()
     if clean_id.startswith("memory:"):
         clean_id = clean_id[len("memory:") :].strip()
@@ -2791,36 +3468,37 @@ def delete_memory(memory_id: str, auto_sync: bool = True) -> str:
         raise FileNotFoundError(rel)
     _refuse_rules_write(path)
 
-    lines = _read(path).splitlines()
-    if not lines:
-        raise IndexError(f"Memory file '{rel}' is empty")
+    with _memory_write_lock(path):
+        lines = _read(path).splitlines()
+        if not lines:
+            raise IndexError(f"Memory file '{rel}' is empty")
 
-    target_idx = None
-    if hash_anchor:
-        # Fast path: check if hinted line_no matches the hash anchor
-        if 1 <= line_no <= len(lines) and line_content_hash(lines[line_no - 1]) == hash_anchor:
-            target_idx = line_no - 1
-        else:
-            # Line shifted due to previous deletes or edits: scan for matching content hash
-            matches = [
-                idx for idx, l in enumerate(lines) if line_content_hash(l) == hash_anchor
-            ]
-            if matches:
-                # If multiple identical lines, pick closest to line_no - 1
-                target_idx = min(
-                    matches, key=lambda idx: abs(idx - (line_no - 1 if line_no > 0 else 0))
-                )
+        target_idx = None
+        if hash_anchor:
+            # Fast path: check if hinted line_no matches the hash anchor
+            if 1 <= line_no <= len(lines) and line_content_hash(lines[line_no - 1]) == hash_anchor:
+                target_idx = line_no - 1
             else:
-                raise ValueError(
-                    f"Content hash '#{hash_anchor}' not found in '{rel}' (already deleted or modified)"
-                )
-    else:
-        if line_no < 1 or line_no > len(lines):
-            raise IndexError(memory_id)
-        target_idx = line_no - 1
+                # Line shifted due to previous deletes or edits: scan for matching content hash
+                matches = [
+                    idx for idx, l in enumerate(lines) if line_content_hash(l) == hash_anchor
+                ]
+                if matches:
+                    # If multiple identical lines, pick closest to line_no - 1
+                    target_idx = min(
+                        matches, key=lambda idx: abs(idx - (line_no - 1 if line_no > 0 else 0))
+                    )
+                else:
+                    raise ValueError(
+                        f"Content hash '#{hash_anchor}' not found in '{rel}' (already deleted or modified)"
+                    )
+        else:
+            if line_no < 1 or line_no > len(lines):
+                raise IndexError(memory_id)
+            target_idx = line_no - 1
 
-    removed = lines.pop(target_idx)
-    _write(path, "\n".join(lines))
+        removed = lines.pop(target_idx)
+        _persist_memory_file(path, "\n".join(lines))
     _note_removed_line(path, removed)
     clear_memory_cache()
     if auto_sync:
@@ -2834,17 +3512,18 @@ def _note_removed_line(path: Path, line: str) -> None:
         return
     try:
         t_path = _sync_tombstone_file()
-        data: dict[str, Any] = {"version": 1, "files": {}, "prefixes": {}, "bullets": {}}
-        if t_path.is_file():
-            loaded = json.loads(t_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                data.update(loaded)
-        bullets = data.setdefault("bullets", {})
-        wire_key = key if key.startswith("memory/") else f"memory/{key}"
-        norm = re.sub(r"\s+", " ", line.strip())
-        bullets.setdefault(wire_key, {})[norm] = _now_utc_iso()
-        t_path.parent.mkdir(parents=True, exist_ok=True)
-        t_path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        with _memory_write_lock(t_path):
+            data: dict[str, Any] = {"version": 1, "files": {}, "prefixes": {}, "bullets": {}}
+            if t_path.is_file():
+                loaded = json.loads(t_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data.update(loaded)
+            bullets = data.setdefault("bullets", {})
+            wire_key = key if key.startswith("memory/") else f"memory/{key}"
+            norm = re.sub(r"\s+", " ", line.strip())
+            bullets.setdefault(wire_key, {})[norm] = _now_utc_iso()
+            t_path.parent.mkdir(parents=True, exist_ok=True)
+            t_path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     except Exception:
         pass
 
@@ -2857,64 +3536,66 @@ def remove_staging_bullet(
     clean_bullet = bullet.strip().lstrip("-").strip().lower()
     if not clean_bullet:
         return False
-    candidate_paths: List[Path] = []
+    candidate_paths: list[Path] = []
     if source_path:
         candidate_paths.append(resolve_memory_path(source_path))
     if project:
         p = projects_by_slug().get(project)
-        if p:
+        if p and not path_in_nonactive_user_plane(p.memory_dir):
             candidate_paths.append(p.memory_dir / "staging" / "captured.md")
             candidate_paths.append(p.memory_dir / "staging" / "from-chats.md")
 
     candidate_paths.extend(
         [
-            USER_MEMORY / "staging" / "captured.md",
-            USER_MEMORY / "staging" / "from-chats.md",
+            _attr("USER_MEMORY") / "staging" / "captured.md",
+            _attr("USER_MEMORY") / "staging" / "from-chats.md",
         ]
     )
-    if (USER_MEMORY / "staging").is_dir():
-        for f in sorted((USER_MEMORY / "staging").glob("*.md")):
+    if (_attr("USER_MEMORY") / "staging").is_dir():
+        for f in sorted((_attr("USER_MEMORY") / "staging").glob("*.md")):
             if f not in candidate_paths:
                 candidate_paths.append(f)
-        for f in sorted((USER_MEMORY / "staging").rglob("*.md")):
+        for f in sorted(_walk_files(_attr("USER_MEMORY") / "staging", ".md")):
             if f not in candidate_paths:
                 candidate_paths.append(f)
 
     for p in parse_projects():
+        if path_in_nonactive_user_plane(p.memory_dir):
+            continue
         if p.memory_dir.is_dir():
             p_staging = p.memory_dir / "staging"
             if p_staging.is_dir():
-                for f in sorted(p_staging.rglob("*.md")):
+                for f in sorted(_walk_files(p_staging, ".md")):
                     if f not in candidate_paths:
                         candidate_paths.append(f)
 
     for path in candidate_paths:
         if not path.is_file():
             continue
-        lines = _read(path).splitlines()
-        new_lines: List[str] = []
-        file_modified = False
-        for line in lines:
-            normalized_line = line.strip().lstrip("-").strip().lower()
-            # Exact match first; fall back to containment so truncated/
-            # redacted bullet variants still resolve to their source line.
-            matched = (
-                not file_modified
-                and normalized_line
-                and (
-                    normalized_line == clean_bullet
-                    or clean_bullet in normalized_line
-                    or normalized_line in clean_bullet
+        with _memory_write_lock(path):
+            lines = _read(path).splitlines()
+            new_lines: list[str] = []
+            file_modified = False
+            for line in lines:
+                normalized_line = line.strip().lstrip("-").strip().lower()
+                # Exact match first; fall back to containment so truncated/
+                # redacted bullet variants still resolve to their source line.
+                matched = (
+                    not file_modified
+                    and normalized_line
+                    and (
+                        normalized_line == clean_bullet
+                        or clean_bullet in normalized_line
+                        or normalized_line in clean_bullet
+                    )
                 )
-            )
-            if matched:
-                file_modified = True
-                continue
-            new_lines.append(line)
-        if file_modified:
-            _write(path, "\n".join(new_lines))
-            _MEMORY_FILE_CACHE.pop(str(path.resolve()), None)
-            return True
+                if matched:
+                    file_modified = True
+                    continue
+                new_lines.append(line)
+            if file_modified:
+                _persist_memory_file(path, "\n".join(new_lines))
+                return True
     return False
 
 
@@ -2925,27 +3606,41 @@ def promote_bullet(
     project: str = "",
     collection: str = "",
     source_path: str = "",
-    auto_sync: bool = True,
-) -> Tuple[str, bool]:
+    auto_sync: bool | None = None,
+    force: bool = False,
+) -> tuple[MemoryReceipt, bool]:
     """Promote a staging bullet into a typed memory file and remove it from staging.
 
-    Returns (saved_location, removed_from_staging).
+    Returns ``(saved_location, removed_from_staging)``. ``saved_location`` is a
+    ``MemoryReceipt`` and still compares equal to the stable memory id.
     """
+    auto_sync = _auto_sync(auto_sync)
     clean_bullet = bullet.strip().lstrip("-").strip()
     if not clean_bullet:
         raise ValueError("empty bullet")
 
-    loc = add_memory(
-        clean_bullet,
-        kind=kind,
-        name=name,
-        project=project,
-        collection=collection,
-        auto_sync=False,
-    )
-    removed = remove_staging_bullet(
-        clean_bullet, project=project, source_path=source_path
-    )
+    if project:
+        registered = projects_by_slug().get(project)
+        lock_anchor = (
+            registered.memory_dir / "staging" / "captured.md"
+            if registered is not None
+            else _attr("USER_MEMORY") / "staging" / "captured.md"
+        )
+    else:
+        lock_anchor = _attr("USER_MEMORY") / "staging" / "captured.md"
+    with _memory_write_lock(lock_anchor):
+        loc = add_memory(
+            clean_bullet,
+            kind=kind,
+            name=name,
+            project=project,
+            collection=collection,
+            auto_sync=False,
+            force=force,
+        )
+        removed = remove_staging_bullet(
+            clean_bullet, project=project, source_path=source_path
+        )
     clear_memory_cache()
     if auto_sync:
         _finish_store_write()
@@ -2970,31 +3665,33 @@ def parse_staging_bullet(text: str) -> dict[str, str]:
     return {"bullet": text, "title": "", "origin": "", "text": text}
 
 
-def _collect_staging_paths(project: str = "") -> List[Path]:
-    candidate_paths: List[Path] = []
+def _collect_staging_paths(project: str = "") -> list[Path]:
+    candidate_paths: list[Path] = []
     if project:
         p = projects_by_slug().get(project)
-        if p:
+        if p and not path_in_nonactive_user_plane(p.memory_dir):
             candidate_paths.append(p.memory_dir / "staging" / "captured.md")
             candidate_paths.append(p.memory_dir / "staging" / "from-chats.md")
     else:
         candidate_paths.extend(
             [
-                USER_MEMORY / "staging" / "captured.md",
-                USER_MEMORY / "staging" / "from-chats.md",
+                _attr("USER_MEMORY") / "staging" / "captured.md",
+                _attr("USER_MEMORY") / "staging" / "from-chats.md",
             ]
         )
-        if (USER_MEMORY / "staging").is_dir():
-            for f in sorted((USER_MEMORY / "staging").rglob("*.md")):
+        if (_attr("USER_MEMORY") / "staging").is_dir():
+            for f in sorted(_walk_files(_attr("USER_MEMORY") / "staging", ".md")):
                 if f.name.startswith("sync-"):
                     continue
                 if f not in candidate_paths:
                     candidate_paths.append(f)
         for p in parse_projects():
+            if path_in_nonactive_user_plane(p.memory_dir):
+                continue
             if p.memory_dir.is_dir():
                 p_staging = p.memory_dir / "staging"
                 if p_staging.is_dir():
-                    for f in sorted(p_staging.rglob("*.md")):
+                    for f in sorted(_walk_files(p_staging, ".md")):
                         if f.name.startswith("sync-"):
                             continue
                         if f not in candidate_paths:
@@ -3006,7 +3703,7 @@ def _staging_file_meta(path: Path) -> dict[str, str]:
     fid = file_id(path)
     meta = {"file": fid, "ingest_id": "", "source": fid, "project": ""}
     try:
-        rel_u = path.resolve().relative_to(USER_MEMORY.resolve()).as_posix()
+        rel_u = path.resolve().relative_to(_attr("USER_MEMORY").resolve()).as_posix()
     except ValueError:
         rel_u = ""
     if rel_u.startswith("staging/ingest/"):
@@ -3035,14 +3732,14 @@ def get_staging_inbox(project: str = "", limit: int = 20) -> dict[str, Any]:
 
     limit=0 returns all groups with no cap on shown bullets.
     """
-    groups: List[dict[str, Any]] = []
+    groups: list[dict[str, Any]] = []
     total = 0
     for path in _collect_staging_paths(project):
         if not path.is_file():
             continue
         meta = _staging_file_meta(path)
         seen_in_file: set[str] = set()
-        bullets: List[dict[str, Any]] = []
+        bullets: list[dict[str, Any]] = []
         for line in _read(path).splitlines():
             stripped = line.strip()
             if not stripped.startswith(("- ", "* ")):
@@ -3078,7 +3775,7 @@ def get_staging_inbox(project: str = "", limit: int = 20) -> dict[str, Any]:
 
     shown = total
     if limit > 0 and total > limit:
-        capped_groups: List[dict[str, Any]] = []
+        capped_groups: list[dict[str, Any]] = []
         remaining = limit
         for group in groups:
             if remaining <= 0:
@@ -3140,7 +3837,7 @@ def staging_status_summary() -> dict[str, Any]:
     }
 
 
-def distill_batch(items: list[dict[str, Any]], auto_sync: bool = True) -> dict[str, Any]:
+def distill_batch(items: list[dict[str, Any]], auto_sync: bool | None = None) -> dict[str, Any]:
     """Batch process staging bullets into typed memory or discard them.
 
     Each item is a dict with:
@@ -3148,9 +3845,12 @@ def distill_batch(items: list[dict[str, Any]], auto_sync: bool = True) -> dict[s
       - discard: bool (if True, removes from staging without adding to memory)
       - kind, name, project, collection: str (for add_memory)
     """
+    from .redact import redact_secrets
+
+    auto_sync = _auto_sync(auto_sync)
     promoted = 0
     discarded = 0
-    errors: List[str] = []
+    errors: list[str] = []
     for item in items:
         bullet = str(item.get("bullet") or "").strip()
         if not bullet:
@@ -3165,7 +3865,7 @@ def distill_batch(items: list[dict[str, Any]], auto_sync: bool = True) -> dict[s
         name = str(item.get("name") or "")
         coll = str(item.get("collection") or "")
         try:
-            loc, rem = promote_bullet(
+            _loc, _rem = promote_bullet(
                 bullet=bullet,
                 kind=kind,
                 name=name,
@@ -3173,10 +3873,12 @@ def distill_batch(items: list[dict[str, Any]], auto_sync: bool = True) -> dict[s
                 collection=coll,
                 source_path=src_path,
                 auto_sync=False,
+                force=bool(item.get("force")),
             )
             promoted += 1
         except Exception as e:
-            errors.append(f"{bullet[:30]}...: {e}")
+            safe = redact_secrets(bullet).text
+            errors.append(f"{safe[:30]}...: {e}")
 
     clear_memory_cache()
     if auto_sync:
@@ -3205,11 +3907,12 @@ def is_rule_proposals_file(file_id_or_path: str) -> bool:
 
 
 def auto_distill(
-    limit: int = 50, discard_noise: bool = True, auto_sync: bool = True
+    limit: int = 50, discard_noise: bool = True, auto_sync: bool | None = None
 ) -> dict:
     """Automatically classify and distill staging inbox bullets into memory or discard noise."""
     from .ingest_common import is_ephemeral_noise
 
+    auto_sync = _auto_sync(auto_sync)
     inbox = get_staging_inbox(limit=limit)
     items_to_distill = []
     unclassified_candidates = []
@@ -3227,7 +3930,7 @@ def auto_distill(
             # Epoch questions hold local bytes the new epoch must not auto-publish
             # or discard. The agent re-adds them with add/write.
             src_norm = str(src_path).replace("\\", "/")
-            if src_norm.endswith("/epoch-questions.md") or src_norm.endswith("epoch-questions.md"):
+            if src_norm.endswith(("/epoch-questions.md", "epoch-questions.md")):
                 unclassified_candidates.append(
                     {
                         "bullet": bullet_text,
@@ -3338,19 +4041,20 @@ def auto_distill(
 
 
 def auto_distill_noise_pass(
-    max_rounds: Optional[int] = None,
+    max_rounds: int | None = None,
     batch_size: int = 50,
-    auto_sync: bool = True,
+    auto_sync: bool | None = None,
 ) -> dict[str, Any]:
     """Repeat auto_distill until no progress. Discard noise; promote only heuristics."""
     from .ingest_config import load_ingest
 
+    auto_sync = _auto_sync(auto_sync)
     cfg = load_ingest()
     rounds = max_rounds if max_rounds is not None else int(cfg.get("auto_distill_max_rounds") or 3)
     rounds = max(1, min(int(rounds), 10))
     total_promoted = 0
     total_discarded = 0
-    errors: List[str] = []
+    errors: list[str] = []
     remaining = count_staging_bullets()
     ran = 0
     for _ in range(rounds):
@@ -3376,10 +4080,11 @@ def auto_distill_noise_pass(
 _startup_noise_pass_ran = False
 
 
-def maybe_run_threshold_noise_pass(*, auto_sync: bool = True) -> Optional[dict[str, Any]]:
+def maybe_run_threshold_noise_pass(*, auto_sync: bool | None = None) -> dict[str, Any] | None:
     """If inbox >= noise threshold, run a deterministic noise pass. No silent promote of leftover bullets."""
     from .ingest_config import load_ingest
 
+    auto_sync = _auto_sync(auto_sync)
     cfg = load_ingest()
     if not cfg.get("auto_distill_on_start", False):
         return None
@@ -3389,10 +4094,11 @@ def maybe_run_threshold_noise_pass(*, auto_sync: bool = True) -> Optional[dict[s
     return auto_distill_noise_pass(auto_sync=auto_sync)
 
 
-def maybe_run_after_extract_noise_pass(*, auto_sync: bool = True) -> Optional[dict[str, Any]]:
+def maybe_run_after_extract_noise_pass(*, auto_sync: bool | None = None) -> dict[str, Any] | None:
     """After ingest extract: noise pass when inbox >= noise threshold."""
     from .ingest_config import load_ingest
 
+    auto_sync = _auto_sync(auto_sync)
     cfg = load_ingest()
     if not cfg.get("auto_distill_after_extract", True):
         return None
@@ -3402,14 +4108,14 @@ def maybe_run_after_extract_noise_pass(*, auto_sync: bool = True) -> Optional[di
     return auto_distill_noise_pass(auto_sync=auto_sync)
 
 
-def maybe_run_startup_noise_pass() -> Optional[dict[str, Any]]:
+def maybe_run_startup_noise_pass() -> dict[str, Any] | None:
     """Once per process: noise pass on MCP start when inbox exceeds threshold."""
     global _startup_noise_pass_ran
     if _startup_noise_pass_ran:
         return None
     _startup_noise_pass_ran = True
     try:
-        return maybe_run_threshold_noise_pass(auto_sync=True)
+        return maybe_run_threshold_noise_pass(auto_sync=None)
     except Exception:
         return None
 
@@ -3419,7 +4125,7 @@ def maybe_run_startup_noise_pass() -> Optional[dict[str, Any]]:
 # ----------------------------------------------------------------------
 
 
-def find_project(slug_or_path: str = "", cwd: str = "") -> Optional[Project]:
+def find_project(slug_or_path: str = "", cwd: str = "") -> Project | None:
     projects = parse_projects()
     if not projects:
         return None
@@ -3449,19 +4155,23 @@ def get_baton(project: str = "", cwd: str = "") -> str:
     if p:
         baton_path = p.memory_dir / "rituals" / "baton.md"
     else:
-        baton_path = USER_MEMORY / "rituals" / "baton.md"
+        baton_path = _attr("USER_MEMORY") / "rituals" / "baton.md"
     return _read(baton_path).strip()
 
 
 def set_baton(text: str, project: str = "", cwd: str = "") -> str:
-    text = text.strip()
+    from .redact import redact_secrets
+
+    text = redact_secrets(text.strip()).text
     p = find_project(project, cwd)
     if p:
         baton_path = p.memory_dir / "rituals" / "baton.md"
     else:
-        baton_path = USER_MEMORY / "rituals" / "baton.md"
-    _write(baton_path, text)
-    sync_injection()
+        baton_path = _attr("USER_MEMORY") / "rituals" / "baton.md"
+    with _memory_write_lock(baton_path):
+        _persist_memory_file(baton_path, text)
+    if _auto_sync(None):
+        sync_injection()
     return str(baton_path)
 
 
@@ -3469,9 +4179,13 @@ def append_chronicle(
     beat: str,
     project: str = "",
     emoji: str = "📝",
-    refs: Optional[List[str]] = None,
+    refs: list[str] | None = None,
 ) -> str:
-    beat = beat.strip()
+    from .redact import redact_secrets
+
+    beat = redact_secrets(beat.strip()).text
+    if refs:
+        refs = [redact_secrets(str(item)).text for item in refs]
     if not beat:
         raise ValueError("Chronicle beat cannot be empty")
     from datetime import datetime, timezone
@@ -3481,192 +4195,24 @@ def append_chronicle(
     date_stamp = now.strftime("%Y-%m-%d")
 
     slug = project.strip() if project.strip() else date_stamp
-    file_path = CHRONICLE_DIR / f"{slug}.md"
+    file_path = _attr("CHRONICLE_DIR") / f"{slug}.md"
 
     line = f"- {emoji} [{ts}] {beat}"
     if refs:
         refs_json = json.dumps(refs)
         line += f"\n  refs: {refs_json}"
 
-    existing = _read(file_path)
-    if not existing:
-        header = f"# Chronicle — {slug}\n\n"
-        content = header + line + "\n"
-    else:
-        content = existing.rstrip() + "\n" + line + "\n"
+    with _memory_write_lock(file_path):
+        existing = _read(file_path)
+        if not existing:
+            header = f"# Chronicle — {slug}\n\n"
+            content = header + line + "\n"
+        else:
+            content = existing.rstrip() + "\n" + line + "\n"
 
-    _write(file_path, content)
+        _persist_memory_file(file_path, content)
     sync_injection()
     return str(file_path)
-
-
-def _collect_raw_session_user_lines() -> List[dict]:
-    """Gather user message lines from ingest-configured jsonl and transcript sources."""
-    try:
-        from .ingest_config import list_sources, load_ingest, resolve_source_roots
-        from .ingest_extractors import (
-            ANTIGRAVITY_TRANSCRIPT,
-            _parse_antigravity_transcript_obj,
-            unzip_export,
-            user_messages,
-        )
-    except ImportError:
-        return []
-
-    out: List[dict] = []
-    cfg = load_ingest()
-    for src in list_sources(cfg):
-        kind = src.get("kind") or ""
-        label = src.get("label") or src.get("id") or "session"
-        roots = resolve_source_roots(src)
-        for root in roots:
-            if kind == "openai-export":
-                export = root
-                if root.suffix.lower() == ".zip":
-                    try:
-                        export = unzip_export(root)
-                    except Exception:
-                        continue
-                elif not any(root.glob("conversations-*.json")) and root.is_dir():
-                    continue
-                for shard in sorted(export.glob("conversations-*.json")):
-                    try:
-                        data = json.loads(shard.read_text(encoding="utf-8"))
-                        for conv in data if isinstance(data, list) else []:
-                            if not isinstance(conv, dict):
-                                continue
-                            title = str(conv.get("title") or "(untitled)")
-                            for text in user_messages(conv):
-                                text_clean = text.strip()
-                                if text_clean:
-                                    out.append(
-                                        {
-                                            "source": label,
-                                            "title": title,
-                                            "text": text_clean,
-                                            "file": shard.name,
-                                        }
-                                    )
-                    except Exception:
-                        pass
-            elif kind == "antigravity-brain" or (root / ANTIGRAVITY_TRANSCRIPT).is_file():
-                # Direct or nested Antigravity brain transcripts
-                brain_files = (
-                    [root / ANTIGRAVITY_TRANSCRIPT]
-                    if (root / ANTIGRAVITY_TRANSCRIPT).is_file()
-                    else list(root.glob("*/.system_generated/logs/transcript.jsonl"))
-                )
-                for tpath in brain_files:
-                    title = tpath.parent.parent.parent.name[:12]
-                    try:
-                        with tpath.open(encoding="utf-8", errors="replace") as fh:
-                            for line in fh:
-                                try:
-                                    obj = json.loads(line)
-                                except json.JSONDecodeError:
-                                    continue
-                                t, text = _parse_antigravity_transcript_obj(obj, title)
-                                if text.strip():
-                                    out.append(
-                                        {
-                                            "source": label,
-                                            "title": t or title,
-                                            "text": text.strip(),
-                                            "file": str(tpath),
-                                        }
-                                    )
-                    except Exception:
-                        pass
-            else:
-                files: List[Path] = []
-                if root.is_dir():
-                    if (root / "agent-transcripts").is_dir():
-                        files = sorted((root / "agent-transcripts").glob("*/*.jsonl"))
-                    elif root.name == "chatSessions" or (root / "chatSessions").is_dir():
-                        cs_dir = root if root.name == "chatSessions" else root / "chatSessions"
-                        files = sorted(cs_dir.glob("*.jsonl"))
-                    else:
-                        files = sorted(root.rglob("*.jsonl"))
-                elif root.is_file() and root.suffix == ".jsonl":
-                    files = [root]
-
-                for p in files:
-                    if "subagents" in p.parts:
-                        continue
-                    try:
-                        title = p.parent.name[:12]
-                        with p.open(encoding="utf-8", errors="replace") as fh:
-                            for line in fh:
-                                try:
-                                    obj = json.loads(line)
-                                except json.JSONDecodeError:
-                                    continue
-
-                                text = ""
-                                # 1. Antigravity type
-                                if obj.get("type") == "USER_INPUT":
-                                    t, text = _parse_antigravity_transcript_obj(obj, title)
-                                    if t:
-                                        title = t
-                                # 2. Copilot / VS Code style
-                                elif obj.get("kind") == 1:
-                                    if obj.get("k") == ["customTitle"] and obj.get("v"):
-                                        title = str(obj["v"])[:12]
-                                    v = obj.get("v")
-                                    if isinstance(v, dict):
-                                        text = v.get("inputText") or ""
-                                        if not text:
-                                            for req in v.get("requests") or []:
-                                                if isinstance(req, dict):
-                                                    text = req.get("message", {}).get("text") or req.get("inputText") or ""
-                                                    if text:
-                                                        break
-                                # 3. Standard role: user / message
-                                if not text:
-                                    role = (
-                                        obj.get("role")
-                                        or (obj.get("message") or {}).get("role")
-                                        or obj.get("type")
-                                    )
-                                    if role in ("user", "message"):
-                                        msg = obj.get("message") or obj.get("content") or obj
-                                        if isinstance(msg, dict):
-                                            c = (
-                                                msg.get("content")
-                                                or msg.get("text")
-                                                or msg.get("inputText")
-                                                or ""
-                                            )
-                                            if isinstance(c, str):
-                                                text = c
-                                            elif isinstance(c, list):
-                                                text = " ".join(
-                                                    part.get("text") or ""
-                                                    for part in c
-                                                    if isinstance(part, dict)
-                                                    and part.get("type") in ("text", "input")
-                                                )
-                                        elif isinstance(msg, str):
-                                            text = msg
-
-                                # Strip Cursor <user_query> wrappers if present
-                                if text:
-                                    m = re.search(r"<user_query>\s*(.*?)\s*</user_query>", text, re.S)
-                                    if m:
-                                        text = m.group(1)
-
-                                if text.strip():
-                                    out.append(
-                                        {
-                                            "source": label,
-                                            "title": title,
-                                            "text": text.strip(),
-                                            "file": str(p),
-                                        }
-                                    )
-                    except Exception:
-                        pass
-    return out
 
 
 def session_snap(limit: int = 20, project: str = "", cwd: str = "") -> str:
@@ -3707,11 +4253,11 @@ def session_tail(session_id: str = "", limit: int = 10) -> str:
         return "Error: agents-traces is required for session_tail. Conversation logs live there."
 
 
-def check_memory_freshness() -> Dict[str, Any]:
+def check_memory_freshness() -> dict[str, Any]:
     """Check freshness across staging inbox, project batons, and index cache.
     Returns nag warnings for stale baton (>24h), staging accumulation (>20 bullets), and index status.
     """
-    nags: List[str] = []
+    nags: list[str] = []
     inbox = get_staging_inbox()
     if inbox["total"] > 20:
         nags.append(

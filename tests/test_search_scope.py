@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agents_memory import index, store
+from agents_memory import store
 
 
 class SearchScopeTests(unittest.TestCase):
@@ -40,13 +40,10 @@ class SearchScopeTests(unittest.TestCase):
             encoding="utf-8",
         )
         self.index_dir = self.user / ".index"
-        self.fts = self.index_dir / "fts.sqlite"
+        self.fts = self.index_dir / "search.sqlite"
         self.patches = [
             patch.object(store, "USER_MEMORY", self.user),
             patch.object(store, "PROJECTS_MD", self.projects_md),
-            patch.object(index, "USER_MEMORY", self.user),
-            patch.object(index, "INDEX_DIR", self.index_dir),
-            patch.object(index, "FTS_DB", self.fts),
         ]
         for p in self.patches:
             p.start()
@@ -95,7 +92,7 @@ class SearchScopeTests(unittest.TestCase):
         (self.user / "concepts" / "pkg.md").write_text(
             "# Pkg\n\n- package manager: pnpm\n", encoding="utf-8"
         )
-        index.rebuild_index(db_path=self.fts)
+        store.search_memory("fill the index")
         store.clear_memory_cache()
         hits = store.search_memory("prefer pnpm", limit=20)
         files = {h["file"] for h in hits}
@@ -116,6 +113,120 @@ class SearchScopeTests(unittest.TestCase):
         blob = self._texts(store.search_memory("openai key"))
         self.assertNotIn(secret, blob)
         self.assertIn("[redacted]", blob)
+
+
+class ProjectionDedupeTests(unittest.TestCase):
+    """klanker sync copies under memory/projection/ are the same logical
+    entity as their source file — one hit per entity, source wins; copies
+    without a local source are the only visibility path and must surface."""
+
+    MARKER = "<!-- generated from store.db -->"
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.user = self.root / "user"
+        self.user.mkdir()
+        self.projects_md = self.user / "PROJECTS.md"
+        self.projects_md.write_text("# Projects\n", encoding="utf-8")
+        self.index_dir = self.user / ".index"
+        self.fts = self.index_dir / "search.sqlite"
+        self.patches = [
+            patch.object(store, "USER_MEMORY", self.user),
+            patch.object(store, "PROJECTS_MD", self.projects_md),
+        ]
+        for p in self.patches:
+            p.start()
+        store.clear_memory_cache()
+
+    def tearDown(self) -> None:
+        for p in reversed(self.patches):
+            p.stop()
+        self.tmp.cleanup()
+
+    def _pair(self, body: str, folder: str = "zzz") -> None:
+        """Source note plus its generated projection copy. ``zzz`` sorts
+        after ``projection/`` alphabetically, so a copy-first scan order
+        would surface the copy — the merge must prefer the source anyway."""
+        src_dir = self.user / folder
+        src_dir.mkdir(parents=True, exist_ok=True)
+        (src_dir / "note.md").write_text(body, encoding="utf-8")
+        proj_dir = self.user / "projection" / folder
+        proj_dir.mkdir(parents=True, exist_ok=True)
+        (proj_dir / "note.md").write_text(
+            f"{self.MARKER}\n\n{body}", encoding="utf-8"
+        )
+
+    def test_canonical_entity_key(self) -> None:
+        key = store.canonical_entity_key
+        self.assertEqual(key("user/projection/notes/a.md"), "user/notes/a.md")
+        self.assertEqual(
+            key("workspace/projection/notes/a.md"), "workspace/notes/a.md"
+        )
+        self.assertEqual(key("user/notes/a.md"), "user/notes/a.md")
+        # Only the first path component after the plane prefix folds.
+        self.assertEqual(
+            key("user/notes/projection/a.md"), "user/notes/projection/a.md"
+        )
+        # Project trees never carry sync projections — no rewrite.
+        self.assertEqual(
+            key("project/projection/notes/a.md"), "project/projection/notes/a.md"
+        )
+
+    def test_source_and_projection_no_duplicate_exact_hit(self) -> None:
+        self._pair("# Note\n\n- projection-dupe-canary\n")
+        store.clear_memory_cache()
+        hits = store.search_memory("projection-dupe-canary")
+        canon_hits = [h for h in hits if "note.md" in str(h["file"])]
+        self.assertEqual(len(canon_hits), 1, f"dupes: {[h['file'] for h in hits]}")
+        self.assertEqual(canon_hits[0]["file"], "user/zzz/note.md")
+
+    def test_source_and_projection_no_duplicate_fts_hit(self) -> None:
+        # Two-term query no single line carries: exact scan misses both
+        # files, only the FTS lane can hit — the source must still win.
+        self._pair("# Note\n\nalpha-wxy line one\nbeta-wxy line two\n")
+        store.search_memory("fill the index")
+        store.clear_memory_cache()
+        hits = store.search_memory("alpha-wxy beta-wxy")
+        canon_hits = [h for h in hits if "note.md" in str(h["file"])]
+        self.assertEqual(len(canon_hits), 1, f"dupes: {[h['file'] for h in hits]}")
+        self.assertEqual(canon_hits[0]["file"], "user/zzz/note.md")
+
+    def test_projection_only_entity_surfaces_exact(self) -> None:
+        proj_dir = self.user / "projection" / "entities"
+        proj_dir.mkdir(parents=True)
+        (proj_dir / "remote.md").write_text(
+            f"{self.MARKER}\n\n# Remote\n\n- remote-only-canary\n",
+            encoding="utf-8",
+        )
+        store.clear_memory_cache()
+        hits = store.search_memory("remote-only-canary")
+        files = [str(h["file"]) for h in hits]
+        self.assertIn("user/projection/entities/remote.md", files)
+
+    def test_projection_only_entity_surfaces_fts(self) -> None:
+        proj_dir = self.user / "projection" / "entities"
+        proj_dir.mkdir(parents=True)
+        (proj_dir / "synced.md").write_text(
+            f"{self.MARKER}\n\n# Synced\n\ngamma-wxy one\ndelta-wxy two\n",
+            encoding="utf-8",
+        )
+        store.search_memory("fill the index")
+        store.clear_memory_cache()
+        hits = store.search_memory("gamma-wxy delta-wxy")
+        files = [str(h["file"]) for h in hits]
+        self.assertIn("user/projection/entities/synced.md", files)
+
+    def test_projection_copy_surfaces_when_source_deleted(self) -> None:
+        # Stale-index edge: the source doc still ranks in FTS but its file
+        # is gone — the projection copy is the only live representation.
+        self._pair("# Note\n\nalpha-wxy line one\nbeta-wxy line two\n")
+        store.search_memory("fill the index")
+        (self.user / "zzz" / "note.md").unlink()
+        store.clear_memory_cache()
+        hits = store.search_memory("alpha-wxy beta-wxy")
+        files = [str(h["file"]) for h in hits if "note.md" in str(h["file"])]
+        self.assertEqual(files, ["user/projection/zzz/note.md"])
 
 
 if __name__ == "__main__":

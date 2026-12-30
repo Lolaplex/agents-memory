@@ -1,0 +1,10 @@
+{
+  "name": "rejected-value-gate",
+  "projects": [{"slug": "demo", "role": "fixture", "stack": "py", "status": "active"}],
+  "steps": [
+    {"op": "add_memory", "text": "Never store bearer tokens in markdown", "args": {"kind": "rejected", "name": "001-token-storage", "project": "demo", "collection": "architecture"}},
+    {"op": "add_memory", "text": "never store bearer tokens in markdown", "args": {"kind": "preference", "name": "security", "project": "demo"}, "expect_error_contains": "rejected"},
+    {"op": "add_memory", "text": "Use redaction before markdown persistence", "args": {"kind": "concept", "name": "security", "auto_sync": false}},
+    {"op": "assert_file", "path": "concepts/security.md", "contains": ["Use redaction before markdown persistence"]}
+  ]
+}

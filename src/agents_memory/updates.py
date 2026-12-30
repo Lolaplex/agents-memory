@@ -43,17 +43,15 @@ def _parse_version(v: str) -> tuple[int, ...]:
 
 
 def _cache_file(package_name: str) -> Path:
-    override = os.environ.get("AGENTS_HOME")
-    if override:
-        base = Path(override).expanduser().resolve() / "cache"
-    else:
-        xdg = os.environ.get("XDG_CACHE_HOME")
-        base = (
-            Path(xdg).expanduser().resolve() / "agents"
-            if xdg
-            else Path.home() / ".cache" / "agents"
-        )
-    return base / f"updates-{package_name}.json"
+    try:
+        from agents_workspace import Host
+
+        cache_dir = Host.from_env().cache
+    except ImportError:
+        raw = os.environ.get("AGENTS_HOST_DIR", "").strip()
+        host_dir = Path(raw).expanduser() if raw else Path.home() / ".agents"
+        cache_dir = host_dir / "cache"
+    return cache_dir / "updates" / f"updates-{package_name}.json"
 
 
 def format_notice(package_name: str, current: str, latest: str) -> str:

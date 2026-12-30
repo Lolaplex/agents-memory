@@ -1,4 +1,3 @@
-import json
 import sys
 import tempfile
 import unittest
@@ -266,7 +265,7 @@ class AddMemoryTests(unittest.TestCase):
         self.assertTrue((self.user / "concepts" / "kept.md").exists())
         self.assertIn("keep me", (self.user / "concepts" / "kept.md").read_text(encoding="utf-8"))
 
-    def test_search_memory_caching(self):
+    def test_search_memory_twice(self):
         store.clear_memory_cache()
         doc = self.user / "concepts" / "cached-doc.md"
         doc.parent.mkdir(parents=True, exist_ok=True)
@@ -274,8 +273,6 @@ class AddMemoryTests(unittest.TestCase):
 
         hits1 = store.search_memory("search_term_unique_123")
         self.assertEqual(len(hits1), 1)
-
-        self.assertIn(str(doc.resolve()), store._MEMORY_FILE_CACHE)
 
         hits2 = store.search_memory("search_term_unique_123")
         self.assertEqual(len(hits2), 1)
@@ -368,7 +365,7 @@ class AddMemoryTests(unittest.TestCase):
             (claude_home / "CLAUDE.md").write_text("# graphify\n", encoding="utf-8")
             canonical = claude_home / "canonical.md"
             canonical.write_text(f"{store.MARKER}\n\nName: Tester\n\n{store.MARKER_END}\n", encoding="utf-8")
-            written, warnings = store.bind_claude_home(canonical)
+            written, _warnings = store.bind_claude_home(canonical)
             claude_text = (claude_home / "CLAUDE.md").read_text(encoding="utf-8")
             self.assertIn("graphify", claude_text)
             self.assertIn(store.MARKER, claude_text)
@@ -622,14 +619,14 @@ class RegisterBootstrapTests(unittest.TestCase):
         with patch.object(store, "USER_MEMORY", user), patch.object(
             store, "AGENTS_RULES", rules_dir
         ), patch.object(store, "sync_injection", lambda **k: ([], [])):
-            pref_loc = store.add_memory("Always use Tailwind v3", kind="preference", auto_sync=False)
+            store.add_memory("Always use Tailwind v3", kind="preference", auto_sync=False)
             self.assertTrue(Path(user / "notes" / "preferences" / "preferences.md").exists())
             self.assertIn("Always use Tailwind v3", Path(user / "notes" / "preferences" / "preferences.md").read_text(encoding="utf-8"))
 
-            rule_loc = store.add_memory("Run commands automatically", kind="rule", name="run-cmd", auto_sync=False)
+            store.add_memory("Run commands automatically", kind="rule", name="run-cmd", auto_sync=False)
             self.assertTrue(Path(rules_dir / "run-cmd.mdc").exists())
 
-            conv_loc = store.add_memory("Use snake_case for python functions", kind="convention", auto_sync=False)
+            store.add_memory("Use snake_case for python functions", kind="convention", auto_sync=False)
             self.assertTrue(Path(user / "notes" / "conventions" / "conventions.md").exists())
 
     def test_project_staging_collection(self):
@@ -656,6 +653,28 @@ class RegisterBootstrapTests(unittest.TestCase):
             removed = store.remove_staging_bullet("Project specific bullet")
             self.assertTrue(removed)
             self.assertEqual(store.get_staging_inbox()["total"], 0)
+
+    def test_memory_store_standalone_without_agents_workspace(self):
+        import os
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        host = Path(tmp.name) / ".agents"
+        env_patch = {
+            "AGENTS_HOST_DIR": str(host),
+            "AGENTS_WORKSPACE": "",
+            "AGENTS_WORKSPACE_ROOT": "",
+            "AGENTS_MEMORY_DIR": "",
+            "AGENTS_MEMORY_PATH": "",
+        }
+        with patch.dict(os.environ, env_patch, clear=False), \
+             patch.object(store, "Workspace", None):
+            s = store.MemoryStore()
+            self.assertEqual(s.memory, host / "memory")
+            self.assertEqual(s.rules, host / "rules")
+            self.assertEqual(s.host_dir, host)
+            cached = store.memory_store()
+            self.assertEqual(cached.memory, host / "memory")
 
 
 if __name__ == "__main__":

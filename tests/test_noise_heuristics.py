@@ -8,8 +8,8 @@ _SRC = str(Path(__file__).resolve().parent.parent / "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
-from agents_memory.ingest_common import is_ephemeral_noise, keep_user_line
 from agents_memory import store
+from agents_memory.ingest_common import is_ephemeral_noise, keep_user_line
 
 
 class TestNoiseHeuristics(unittest.TestCase):

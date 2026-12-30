@@ -19,9 +19,12 @@ from pathlib import Path
 
 from . import frontmatter as fm_schema
 from . import store
-from .index import parse_frontmatter_and_content
+from .frontmatter import parse_frontmatter_and_content
 
-SKIP_PARTS = frozenset({".index", "export", "staging", "orphans", "mirror"})
+# "projection": klanker's generated sync copies under memory/projection/ are
+# machine-maintained replicas, not authored notes — linting them duplicates
+# noise (stubs, frontmatter, dangling refs) their source note already carries.
+SKIP_PARTS = frozenset({".index", "export", "staging", "orphans", "mirror", "projection"})
 
 
 def _iter_notes() -> list[Path]:
@@ -76,7 +79,7 @@ def _resolve_relation_target(source: Path, target: str) -> Path | None:
     for cand in candidates:
         try:
             path = store.resolve_memory_path(cand)
-        except FileNotFoundError:
+        except (FileNotFoundError, ValueError):
             continue
         if path.is_file():
             return path
@@ -139,28 +142,6 @@ def check_stubs(min_chars: int = 40) -> dict:
     }
 
 
-def check_index_stale() -> dict:
-    from .index import FTS_DB
-
-    db = FTS_DB
-    if not db.exists():
-        return {
-            "check": "index-stale",
-            "ok": True,
-            "detail": "no FTS index built (skipped)",
-        }
-    notes = _iter_notes()
-    newest = max((f.stat().st_mtime for f in notes), default=0)
-    stale = db.stat().st_mtime < newest
-    return {
-        "check": "index-stale",
-        "ok": not stale,
-        "detail": "index newer than all notes"
-        if not stale
-        else "index older than newest note — run rebuild-index",
-    }
-
-
 def check_frontmatter_schema() -> dict:
     files: list[str] = []
     n_issues = 0
@@ -207,7 +188,6 @@ def run_all(as_json: bool = False) -> int:
         check_duplicates(),
         check_near_duplicate_slugs(),
         check_stubs(),
-        check_index_stale(),
         check_frontmatter_schema(),
         check_dangling_refs(),
     ]

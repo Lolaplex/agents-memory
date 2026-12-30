@@ -6,19 +6,22 @@ Version: see [`VERSION`](VERSION).
 
 ## Tools
 
-### `search_memory(query, project="")`
+### `search_memory(query, project="", scope="", limit=20)`
 
-Search local markdown. **Default (`project` omitted) is the user store only** (`~/.agents/memory`). An unqualified search must not leak every registered clone.
+Find memory files, past chats and documents of the workspace with one question.
 
-- `project=<slug>` — that clone's `<repo>/.agents/memory/` plus the user store.
-- `project=*` (or `all`) — every registered clone plus the user store.
+- `terms`: three to five other wordings the file may use, also in another language. The search knows only words, the calling model knows what they mean. This replaces an embedding model.
+- `project=<slug>` leaves out all other projects. Without it the tool searches all registered projects. In a shared workspace it searches none of them unless one is named, because other people read the answer. (In Python the default is none.)
+- `scope=workspace|user|project|all` narrows to one plane. A shared workspace shows only an explicitly declared actor plane, an ambient shared turn shows none.
+- `limit`: most hits, default 10.
 
-Exact substring first (at most two hits per file) with stable hash-anchored IDs (`<rel_path>:<line>#<hash8>`, e.g. `user/notes/programming/chat-stores.md:3#a1b2c3d4`), then ranked FTS5 fill from other files so one noisy exact file does not hide another. Repo architecture: `get_project_memories(slug)` or pass `project=`. Does **not** search product chat/jsonl graves — use `chats-index.md` for paths to bodies on disk.
-Appends staging overflow notice if staging depth >= threshold.
+One hit per file or chat, best first. Files with the very words come before all others, then files whose words begin alike or share letter triples, fused by reciprocal rank. Hits have a stable id (`<rel_path>:<line>#<hash8>`, e.g. `user/notes/programming/chat-stores.md:3#a1b2c3d4`) and in Python `text`, `snippet` (the section around it), `source`, `store`, `plane`, `project` and `provenance`. The index is `.index/search.sqlite` in each plane: the one of a person holds their memory and projects, the one of a workspace its memory, chats and documents. It reads only changed files again and can be deleted at any time. The docs of a named project and stores from `stores.json` are added at query time.
 
-### `add_memory(fact_or_message, kind="", name="", project="", collection="")`
+### `add_memory(fact_or_message, kind="", name="", project="", collection="", force=false)`
 
-File a durable fact. See [`KINDS.md`](KINDS.md). Returns the relative path written and auto-syncs across all IDEs/CLIs. For revise-in-place kinds (`research`, `decision`, `adr`, `implemented`), `add_memory` initializes a new file, but rejects appending to an already existing file (`write_memory_file` must be used).
+File a durable fact. See [`KINDS.md`](KINDS.md). Auto-syncs across all IDEs/CLIs. If the normalized fact is already present under the target plane's `notes/rejected/`, the write is refused with the rejecting file and line; `force=true` is the explicit reconsideration override and defaults to false. For revise-in-place kinds (`research`, `decision`, `adr`, `implemented`), `add_memory` initializes a new file, but rejects appending to an already existing file (`write_memory_file` must be used).
+
+Success is a verified write receipt ([below](#write-receipts)). The first line stays `Saved to <id>`. The Python return value is still that stable id.
 
 ### `read_memory_file(file_id)`
 
@@ -26,34 +29,37 @@ Read the raw text of any memory or rule file by id (e.g. `user/USER.md`, `rules/
 
 ### `write_memory_file(file_id, content)`
 
-Write/overwrite any memory or rule file and automatically trigger sync to all IDEs/CLIs.
+Write or overwrite any memory or rule file and automatically trigger sync to all IDEs/CLIs.
+
+Success is a verified write receipt ([below](#write-receipts)). The first line stays `Saved and synced <id>`. The Python return value is still that stable id.
+
+`add_memory`, `write_memory_file`, and `propose_rule` replace tokens, authorization credentials, `key=value` secrets, and PEM blocks with `[redacted]` before anything is stored. The rest of the text stays. Extra patterns: `<memory>/redact.json` key `extra_patterns`, or `AGENTS_MEMORY_REDACT_PATTERNS`. See [`HYGIENE.md`](HYGIENE.md). The success line gains `(N secrets replaced with [redacted])` only when a replacement happened. The receipt JSON schema does not change.
+
+### Write receipts
+
+`add_memory` and `write_memory_file` (and the CLI `add` / `write` mirrors) read the file back after the write. They return a receipt only when those bytes match the text that was written. A missing file, a partial write, or a read-back mismatch is an error. The tool result then starts with `Error saving memory:` or `Error writing memory file` and does not include a success line.
+
+The Python object is a `str` of the stable memory id, so existing comparisons and `Saved to {loc}` formatting keep working. Structured fields are attributes and `as_dict()`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schema` | string | `agents_memory.write_receipt.v1` |
+| `id` | string | Stable memory id (`user/...`, `project/<slug>/...`, `rules/...`) |
+| `path` | string | Same stable id, not a host filesystem path |
+| `sha256` | string | Lowercase hex SHA-256 of the raw persisted bytes |
+| `bytes` | int | Length of those raw bytes |
+| `written_at` | string | UTC time the read-back succeeded, `YYYY-MM-DDTHH:MM:SSZ` |
+| `verified` | bool | Always `true` on a returned receipt |
+
+MCP and CLI print the legacy line, then one JSON object with those fields plus `message` (the same legacy line). Content is compared exactly, or after normalizing `CR`/`CRLF` to `LF` when that is the only difference. `sha256` and `bytes` always describe the raw file. A line delete and a staging-bullet removal use the same read-back check and raise on mismatch; their existing return text is unchanged.
 
 ### `propose_rule(rule, project="")`
 
-Append one hard-rule proposal (one imperative line) to `staging/rule-proposals.md` as `[rule @ global]` or `[rule @ project:<slug>]`. It shows up in `get_staging_inbox`; `auto_distill` leaves it alone. The rule files are never written by this tool. The user applies a proposal with `agents-memory rules add` (which also removes the staged bullet).
+Append one hard-rule proposal (one imperative line) to `staging/rule-proposals.md` as `[rule @ global]` or `[rule @ project:<slug>]`. It shows up in the staging inbox (CLI `distill`); `distill --auto` leaves it alone. The rule files are never written by this tool. The user applies a proposal with `agents-memory rules add` (which also removes the staged bullet).
 
-### `get_staging_inbox(project="", limit=20)`
+### `get_project_memories(project, max_tokens=6000)`
 
-Return un-distilled staging bullets **grouped by source file** (ingest id, project staging, or user inbox).
-JSON shape: `{ "total", "shown", "groups": [{ "source", "file", "ingest_id", "project", "bullets": [...] }] }`.
-Each bullet includes `source_path` for `distill_batch`.
-
-### `distill_batch(items_json)`
-
-Batch promote or discard staging bullets. JSON array of objects:
-
-- Promote: `{ "bullet", "kind", "name", "project?", "collection?", "source_path?" }`
-- Discard: `{ "bullet", "discard": true, "source_path?" }`
-
-Returns `{ promoted, discarded, remaining_staging_count, errors }`. Auto-syncs after batch.
-
-### `auto_distill(limit=50, discard_noise=true)`
-
-Automatically triage staging inbox: discards obvious chat chatter/questions/noise and categorizes standard preferences/facts. Auto-syncs.
-
-### `get_project_memories(project)`
-
-Return the project link README plus in-tree `.agents/memory` markdown for one slug.
+Return the project link README plus in-tree `.agents/memory` markdown for one slug, bounded by a dependency-free approximate token budget. Whole file sections that would cross the budget are omitted and named in an elision report; sections are never cut in half.
 
 ### `delete_memory(memory_id)`
 
@@ -65,25 +71,13 @@ Uses shift-tolerant content-hash matching if prior deletions moved line position
 
 List rows from `PROJECTS.md` (slug, path, role, stack, status).
 
-### `inventory_projects()`
-
-Compare `scan.json` roots to `PROJECTS.md`. JSON: unknown folders, missing paths, etc.
-
 ### `register_project(slug, path, role="", stack="", status="")`
 
 Add or update `PROJECTS.md`, create `<repo>/.agents/memory/` tree, write project link, inject AGENTS/CLAUDE, sync.
 
-### `ignore_project(slug)`
-
-Add slug to `scan.json` `ignore_slugs` so inventory skips it.
-
 ### `sync_local_agents_md(project_folder_path="", project_slug="")`
 
 Rewrite always-on injection (your Agent hosts, `~/.agents/`, registered repo `.agents/`). Optional single-repo inject by path or slug.
-
-### `get_related(memory_id, limit=5)`
-
-Follow explicit frontmatter relations (`refs`, `supersedes`, `same_as`, `at_project`) from a `search_memory` hit id.
 
 ## Hard rules
 
@@ -94,19 +88,19 @@ Source: `rules/HARD.md` in the user store (global) and `projects/<slug>/RULES.md
 - **Piggyback**: the first string result in an MCP session is prefixed with the global block and a blank line. A call with `project=` / `project_slug=` adds that project's overlay once. Blocks are deduplicated per session by content hash, so an edited rule file is delivered again. The rest of the result is unchanged.
 - **Budget**: global 30 rule lines and 2000 characters, project 10 lines (`AGENTS_MEMORY_RULES_MAX_LINES`, `AGENTS_MEMORY_RULES_MAX_CHARS`, `AGENTS_MEMORY_RULES_PROJECT_MAX_LINES`). A write over budget is rejected with a request to consolidate; a file that is already over budget may only shrink.
 - **Writes**: `write_memory_file`, `add_memory`, and `delete_memory` refuse the rule files. Agents use `propose_rule`; the user edits with `agents-memory rules show|add|edit|remove|set|check`.
-- **Sync**: `rules/HARD.md` syncs as user-store content (only `rules/*.mdc` maps to `~/.agents/rules`). Rule files merge last-write-wins, not as a bullet union.
+- **Sync**: `rules/HARD.md` syncs as user-store content (only `rules/*.mdc` maps to `<ws>/rules`). Rule files merge last-write-wins, not as a bullet union.
 
 ## Related surfaces (not this MCP)
 
-- **CLI vault CRUD**: `search` / `add` / `read` / `write` / `delete` / `related` mirror these tools for humans and scripts.
-- **Ingest** (`catalog` / `extract` / `status`): CLI `python -m agents_memory ingest`. Chat graves stay on the workstation.
-- **Index rebuild**: CLI `python -m agents_memory rebuild-index` (MCP start already rebuilds).
+- **CLI vault CRUD**: `search` / `add` / `read` / `write` / `delete` mirror these tools for humans and scripts.
+- **Ingest** (`detect` / `catalog` / `extract` / `status`): CLI `python -m agents_memory ingest`. Chat graves stay on the workstation.
+- **Staging**: CLI `distill` (peek), `--auto` (triage the obvious), `--json` (everything), `--batch` (a JSON list on stdin: `{bullet, kind, name, project?, collection?, source_path?}` files one, `{bullet, discard: true, source_path?}` drops one).
+- **Inventory**: CLI `inventory` (`--register`, `--ignore`).
 - **Session reads** (`session_snap` / `session_grep` / `session_tail`): [agents-traces](https://github.com/Lolaplex/agents-traces).
-- **Cloud mirror**: CLI `remote serve` / `connect` / `disconnect`. MCP tools still read and write **local** markdown; the bundle is push/pull only. See [`REMOTE.md`](REMOTE.md).
+- **Cloud mirror**: moved to the `agents-sync` package (`connect` / `status` / `sync` / `push` / `pull` / `serve`). MCP tools still read and write **local** markdown; the bundle is push/pull only.
 
 ## Non-goals
 
 - No embedding database as source of truth, no LLM on write (no auto-promote without `kind` + `name`).
 - Optional search indexes must be rebuildable from markdown; markdown wins.
 - This MCP does not scrape product jsonl and does not own conversation bodies.
-- `distill_batch` stays MCP/skill-shaped (JSON batch); CLI only peeks (`distill`) or runs `distill --auto`.

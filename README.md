@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Lolaplex/agents-memory/releases"><img src="https://img.shields.io/badge/version-1.2.0-blue.svg?style=flat-square" alt="Version 1.2.0"></a>
+  <a href="https://github.com/Lolaplex/agents-memory/releases"><img src="https://img.shields.io/badge/version-1.4.0-blue.svg?style=flat-square" alt="Version 1.4.0"></a>
   <a href="https://modelcontextprotocol.io"><img src="https://img.shields.io/badge/MCP-Standard-orange.svg?style=flat-square" alt="MCP"></a>
   <a href="https://python.org"><img src="https://img.shields.io/badge/Python-3.10+-3776AB.svg?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+"></a>
   <a href="https://pypi.org/project/agents-memory/"><img src="https://img.shields.io/pypi/v/agents-memory.svg?style=flat-square" alt="PyPI"></a>
@@ -21,7 +21,7 @@
 pip install agents-memory && agents-memory sync --init
 ```
 
-Scaffolds `~/.agents/memory/`, autowires MCP into installed IDEs, and registers assistant skills.
+Scaffolds `<ws>/memory/`, autowires MCP into installed IDEs, and registers assistant skills.
 
 > [!TIP]
 > **🤖 Agent-Driven Setup:**
@@ -37,13 +37,15 @@ Vendors keep chat in product graves (Cursor jsonl, Claude sessions, Antigravity 
 
 | Layer | Where | What lives there |
 | --- | --- | --- |
-| **Global** | `~/.agents/memory/` | `USER.md`, `PROJECTS.md`, concepts, decisions, staging |
+| **Workspace store** | `<ws>/memory/` | `USER.md`, `PROJECTS.md`, concepts, decisions, staging |
 | **Per repo** | `<repo>/.agents/memory/` | facts, ADRs, in-progress work (gitignored) |
-| **Always-on** | host `AGENTS.md` / rules | short inject; agents `search_memory` for the rest |
+| **Always-on** | `<ws>/rules/` + host `AGENTS.md` | short inject; agents `search_memory` for the rest |
 
-**Search.** `search_memory` tries exact substring first, then FTS5 fill. `get_related` follows explicit frontmatter relations (`refs`, `supersedes`, `same_as`), not cosine similarity. Known project slug → `get_project_memories`.
+**Search.** `search_memory` puts files with the very words first, then files whose words begin alike or share letter triples. The calling model adds other wordings. Known project slug → `get_project_memories`.
 
-**Ingest → staging → distill.** Catalog writes titles and paths to `chats-index.md`. Extract filters user lines into `staging/` (PII, how-tos, dumps dropped). You (or `distill_batch` / `memory-distill`) promote durable facts into typed files. Chat bodies never become memory. Conversation logs belong to [agents-traces](https://github.com/Lolaplex/agents-traces).
+**Ingest → staging → distill.** Catalog writes titles and paths to `chats-index.md`. Extract filters user lines into `staging/` (PII, how-tos, dumps dropped). You (or `distill --batch` / `memory-distill`) promote durable facts into typed files. Chat bodies never become memory. Conversation logs belong to [agents-traces](https://github.com/Lolaplex/agents-traces).
+
+**Secrets.** Library, CLI, and MCP writes replace tokens, authorization credentials, key=value secrets, and PEM blocks with `[redacted]` before disk. Extra patterns are config (`redact.json` or `AGENTS_MEMORY_REDACT_PATTERNS`). See [`abi/HYGIENE.md`](abi/HYGIENE.md).
 
 **IDE injection.** One `sync` splices always-on context into hosts it knows (`AGENTS.md` / rules) and merges MCP where a config file already lives. Text outside `<!-- agents-memory-sync -->` stays. Details: [Where it runs](#where-it-runs).
 
@@ -61,7 +63,7 @@ Deeper support is layered — `sync --init` autowires what it finds on disk; ing
 |-------|----------------|-----|
 | **Vault + MCP/CLI** | Full tools (`search_memory`, `add_memory`, …) or CLI mirrors | Any MCP host / any shell |
 | **Autowire on sync** | Merge `agents-memory` into host MCP config; splice always-on `AGENTS.md`; install skills where the host has a slot | Cursor, Claude Code, Claude Desktop, Zed (`context_servers`), Antigravity / Gemini, Windsurf, Codex MCP paths, Roo, Cline |
-| **Always-on / rules** | Marked inject block + bound rules | `~/.agents/AGENTS.md` (canonical); also Gemini, Zed, Claude home; rules → Cursor / Gemini / Windsurf |
+| **Always-on / rules** | Marked inject block + bound rules | ``<host>/AGENTS.md` (canonical; host dir defaults to `~/.agents`); also Gemini, Zed, Claude home; rules → Cursor / Gemini / Windsurf |
 | **Chat ingest** | `ingest catalog` + `extract` → `chats-index.md` + staging (bodies stay in product folders) | Cursor, Claude Code, Antigravity, VS Code Copilot, Windsurf, Roo, Cline, Pi, Open AI GDPR export |
 
 **Ingest ≠ “supports the product.”** Titles/paths + filtered user bullets only — same contract for every source ([`abi/INGEST.md`](abi/INGEST.md)). Distill is still agent/human judgment.
@@ -74,7 +76,7 @@ Deeper support is layered — `sync --init` autowires what it finds on disk; ing
 
 ## Cloud sync (`agents-sync`)
 
-Cloud and multi-device synchronization for `~/.agents/memory/` (and the entire `~/.agents` stack: skills, docs, rules, traces, identity) has been decoupled into the dedicated package: [**`agents-sync`**](https://github.com/Lolaplex/agents-sync).
+Cloud and multi-device synchronization for workspace data (memory, skills, rules, traces) has been decoupled into the dedicated package: [**`agents-sync`**](https://github.com/Lolaplex/agents-sync).
 
 `agents-sync` coordinates state across local workstations, laptops, and remote VPS agent servers:
 
@@ -97,21 +99,19 @@ Primary surface. Agents talk to the vault here — not via scraping CLI help.
 | Tool | What it does |
 | :--- | :--- |
 | `search_memory` | Exact substring, then FTS5 fill. Not chat graves. Known slug → `get_project_memories`. |
-| `get_related` | Follow frontmatter `refs` / `supersedes` / `same_as` from a hit id |
-| `add_memory` | File a typed fact; auto-syncs inject |
-| `read_memory_file` / `write_memory_file` | Raw file by id (`user/USER.md`, `project/<slug>/…`) |
+| `add_memory` | File a typed fact; verified write receipt; auto-syncs inject |
+| `read_memory_file` / `write_memory_file` | Raw file by id (`user/USER.md`, `project/<slug>/…`). Writes return a verified receipt |
 | `get_project_memories` | One slug’s in-tree memory (call when opening a repo) |
-| `list_projects` / `inventory_projects` / `register_project` / `ignore_project` | Project map |
-| `get_staging_inbox` / `distill_batch` / `auto_distill` | Staging → typed memory |
+| `list_projects` / `register_project` | Project map |
 | `delete_memory` | Drop a search hit by id |
 | `sync_local_agents_md` | Rewrite always-on inject |
 | `propose_rule` | Propose a hard rule into staging (the user applies it) |
 
-Sixteen tools. Full contract: [`abi/MCP.md`](abi/MCP.md). Session snap/grep/tail live on **agents-traces**.
+Eighteen tools. Full contract: [`abi/MCP.md`](abi/MCP.md). Session snap/grep/tail live on **agents-traces**.
 
 ### Hard rules
 
-Always-on rules live in `~/.agents/memory/rules/HARD.md`, one imperative rule per line. A project can add `projects/<slug>/RULES.md`. One renderer builds a `<memory_rules>` block for the MCP `instructions`, the first tool result of each session (plus a project's rules on its first project-scoped call), `agents-memory context`, and the synced `AGENTS.md` / agent rule. Budget: 30 lines and 2000 characters globally, 10 lines per project (`AGENTS_MEMORY_RULES_MAX_LINES`, `AGENTS_MEMORY_RULES_MAX_CHARS`, `AGENTS_MEMORY_RULES_PROJECT_MAX_LINES`). Agents only `propose_rule` into `staging/rule-proposals.md`; the user edits with `agents-memory rules`.
+Always-on hard rules live in `<ws>/rules/HARD.md`, one imperative rule per line. A project can add `projects/<slug>/RULES.md`. One renderer builds a `<memory_rules>` block for the MCP `instructions`, the first tool result of each session (plus a project's rules on its first project-scoped call), `agents-memory context`, and the synced `AGENTS.md` / agent rule. Budget: 30 lines and 2000 characters globally, 10 lines per project (`AGENTS_MEMORY_RULES_MAX_LINES`, `AGENTS_MEMORY_RULES_MAX_CHARS`, `AGENTS_MEMORY_RULES_PROJECT_MAX_LINES`). Agents only `propose_rule` into `staging/rule-proposals.md`; the user edits with `agents-memory rules`.
 
 ---
 
@@ -123,14 +123,12 @@ Ops / install / batch. Humans and agents rarely need the vault CRUD verbs — th
 |---------|---------|
 | `agents-memory sync [--init] [--push]` | Always-on inject, first-run scaffold, optional mirror push |
 | `agents-memory inventory [--register …] [--repair-moved]` | Disk vs `PROJECTS.md`; register or fix moved clones |
-| `agents-memory search` / `add` / `read` / `write` / `delete` / `related` | MCP vault mirrors (scripts / no-MCP hosts) |
-| `agents-memory ingest catalog\|extract\|status` | Chat catalog and staging extract |
-| `agents-memory distill [--auto]` | Staging inbox / noise pass |
+| `agents-memory search` / `add` / `read` / `write` / `delete` | MCP vault mirrors (scripts / no-MCP hosts) |
+| `agents-memory ingest detect\|catalog\|extract\|status` | Read-only import-source discovery, chat catalog, and staging extract |
+| `agents-memory distill [--auto\|--json\|--batch]` | Staging inbox: look, triage, read all, file all |
 | `agents-memory context [--project X] [--format md\|json]` | Rendered hard rules |
 | `agents-memory rules show\|add\|edit\|remove\|set\|check` | Edit hard rules (budgeted) |
 | `agents-memory check` | Mechanical store health (no LLM) |
-| `agents-memory rebuild-index` | Rebuild disposable FTS5 cache (MCP start already rebuilds) |
-| `agents-memory serve` / `web` | Local viewer / static HTML export |
 | `agents-memory reset --yes` | Clear local caches / temp state |
 | `agents-memory mcp` | stdio MCP clerk |
 

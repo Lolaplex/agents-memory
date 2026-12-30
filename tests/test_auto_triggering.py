@@ -85,8 +85,8 @@ class AutoTriggeringTests(unittest.TestCase):
         self.assertIn("distill", meta.get("description", "").lower())
 
         # Check workflow contract in body
-        self.assertIn("get_staging_inbox", content)
-        self.assertIn("distill_batch", content)
+        self.assertIn("distill --json", content)
+        self.assertIn("distill --batch", content)
         self.assertIn("source_path", content)
 
     def test_sync_skill_frontmatter_and_content(self):
@@ -107,6 +107,8 @@ class AutoTriggeringTests(unittest.TestCase):
 
         with patch("pathlib.Path.home", return_value=user_home), patch.object(
             store, "USER_MEMORY", user_home / ".agents" / "memory"
+        ), patch.object(
+            store, "AGENTS_SKILLS", agents_skills
         ):
             # Ensure skill source exists
             store.sync_injection(include_repos=False)

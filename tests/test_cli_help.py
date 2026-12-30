@@ -53,23 +53,24 @@ class HelpJsonTests(unittest.TestCase):
             "read",
             "write",
             "delete",
-            "related",
             "distill",
             "ingest",
             "check",
-            "rebuild-index",
-            "serve",
-            "web",
             "reset",
             "mcp",
             "extract-openai",
         ):
             self.assertIn(name, commands, msg=f"missing command {name}")
         self.assertNotIn("remote", commands)
+        self.assertIn("detect", commands["ingest"]["subcommands"])
+        detect_flags = {
+            option["dest"]
+            for option in commands["ingest"]["subcommands"]["detect"]["options"]
+        }
+        self.assertIn("json_output", detect_flags)
         self.assertTrue(commands["extract-openai"].get("deprecated"))
         self.assertIn("write", spec["scripts_no_flags"])
         self.assertIn("delete", spec["scripts_no_flags"])
-        self.assertIn("related", spec["scripts_no_flags"])
 
 
 if __name__ == "__main__":

@@ -9,8 +9,7 @@ Generic, flow-based capability examples for the agents-memory scope. Same JSON s
 | Capability | MCP tool |
 |------------|----------|
 | `memory.resolve` | `search_memory` |
-| `memory.relate` | `get_related` (Wave 003) |
-| `memory.promote` | `distill_batch` |
+| `memory.promote` | CLI `distill --batch` |
 | `quarantine.propose` | `add_memory(project=)` (staging gate) |
 
 ## Files
@@ -18,7 +17,7 @@ Generic, flow-based capability examples for the agents-memory scope. Same JSON s
 | File | Shape from protocol doc | This scope's adaptation |
 |------|------------------------|------------------------|
 | `root-manifest.json` | Root manifest (`protocol: flow`, scopes list) | Lists `memory.v1` |
-| `scope-memory.v1.json` | Scope manifest (capabilities, cost, semantic) | `memory.resolve`, `memory.relate`, `memory.promote`, `quarantine.propose` |
+| `scope-memory.v1.json` | Scope manifest (capabilities, cost, semantic) | `memory.resolve`, `memory.promote`, `quarantine.propose` |
 | `flow-resolve-promote.flow` | Branch continuation syntax | resolve → found → promote staging bullet |
 | `flow-quarantine.flow` | Agent-safe boundary | propose → staging inbox (no direct typed memory write) |
 | `entity-ref-samples.json` | Reference / EntityId / ExternalId | `user/concepts/foo`, `project/bar/decisions/001`, ingest session ids |

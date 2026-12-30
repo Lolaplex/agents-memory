@@ -1,8 +1,6 @@
 """Tests for universal robustness, auto-discovery, secret blacklist, and priority features."""
 from __future__ import annotations
 
-import json
-import os
 import sys
 import tempfile
 import threading
@@ -14,8 +12,8 @@ _SRC = str(Path(__file__).resolve().parent.parent / "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
-from agents_memory import store, ingest_common
-from agents_memory.ingest_common import PII, is_secret_or_env_path, scrub
+from agents_memory import store
+from agents_memory.ingest_common import is_secret_or_env_path, scrub
 
 
 class UniversalRobustnessTests(unittest.TestCase):
@@ -101,26 +99,6 @@ class UniversalRobustnessTests(unittest.TestCase):
         self.assertEqual(len(errors), 0)
         self.assertTrue(target.exists())
         self.assertTrue(len(target.read_text(encoding="utf-8").strip()) > 0)
-
-    def test_legacy_mcp_cleanup(self):
-        mcp_file = self.root / "mcp.json"
-        initial_data = {
-            "mcpServers": {
-                "agent-memory": {"command": "python", "args": ["-m", "agent_memory"]},
-                "agent_memory": {"command": "python", "args": ["-m", "agent_memory"]},
-                "fetch": {"command": "python", "args": ["-m", "mcp_server_fetch"]},
-            }
-        }
-        mcp_file.write_text(json.dumps(initial_data), encoding="utf-8")
-        res = store._merge_mcp_server_into_file(mcp_file)
-        self.assertIn("OK", res)
-
-        updated = json.loads(mcp_file.read_text(encoding="utf-8"))
-        servers = updated["mcpServers"]
-        self.assertNotIn("agent-memory", servers)
-        self.assertNotIn("agent_memory", servers)
-        self.assertIn("agents-memory", servers)
-        self.assertIn("fetch", servers)
 
     def test_priority_project_over_user_memory(self):
         # Create a user concept and a project plan

@@ -1,22 +1,25 @@
-import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from agents_workspace import Workspace
+
 from agents_memory import check, frontmatter, store
 
 
 class EnvPathTests(unittest.TestCase):
-    def test_env_path_overrides_default(self):
+    def test_memory_path_follows_workspace(self):
         raw = Path(tempfile.mkdtemp())
-        default = Path.home() / ".agents" / "memory"
-        with patch.dict(os.environ, {"AGENTS_MEMORY_PATH": ""}, clear=False):
-            self.assertEqual(store._env_path("AGENTS_MEMORY_PATH", default), default)
-        with patch.dict(os.environ, {"AGENTS_MEMORY_PATH": str(raw)}):
-            self.assertEqual(
-                store._env_path("AGENTS_MEMORY_PATH", default), raw.resolve()
-            )
+        ws = Workspace.from_env({"AGENTS_WORKSPACE_ROOT": str(raw)})
+        self.assertEqual(ws.memory, raw.resolve() / "memory")
+
+    def test_memory_path_env_override(self):
+        raw = Path(tempfile.mkdtemp())
+        ws = Workspace.from_env(
+            {"AGENTS_WORKSPACE_ROOT": str(raw), "AGENTS_MEMORY_PATH": str(raw / "facts")}
+        )
+        self.assertEqual(ws.memory, (raw / "facts").resolve())
 
 
 class FrontmatterSchemaTests(unittest.TestCase):
@@ -70,7 +73,7 @@ class CheckRunnerTests(unittest.TestCase):
         self.patches = [
             patch.object(store, "USER_MEMORY", self.user),
             patch.object(store, "PROJECTS_MD", self.projects_md),
-            patch.object(store, "parse_projects", lambda: []),
+            patch.object(store, "parse_projects", list),
         ]
         for p in self.patches:
             p.start()
@@ -111,6 +114,23 @@ class CheckRunnerTests(unittest.TestCase):
         self.assertTrue(near["ok"])
         self.assertEqual(near["check"], "near-duplicate-slugs")
 
+    def test_projection_copies_are_not_linted(self):
+        """Generated sync copies under memory/projection/ are machine
+        replicas, not authored notes — they must not trip hygiene checks."""
+        (self.user / "concepts" / "note.md").write_text(
+            "# Note\n\nLong enough body for stub check to pass here.\n",
+            encoding="utf-8",
+        )
+        proj = self.user / "projection" / "concepts"
+        proj.mkdir(parents=True)
+        # A stub-length generated copy: pure noise if linted as a note.
+        (proj / "note.md").write_text(
+            "<!-- generated from store.db -->\n\n# N\n",
+            encoding="utf-8",
+        )
+        stubs = check.check_stubs()
+        self.assertTrue(stubs["ok"], f"projection copy linted: {stubs['files']}")
+
     def test_run_all_json_ids(self):
         (self.user / "concepts" / "note.md").write_text(
             "# Note\n\nLong enough body for stub check to pass here.\n",
@@ -121,7 +141,6 @@ class CheckRunnerTests(unittest.TestCase):
             check.check_duplicates(),
             check.check_near_duplicate_slugs(),
             check.check_stubs(),
-            check.check_index_stale(),
             check.check_frontmatter_schema(),
             check.check_dangling_refs(),
         ]]
@@ -132,7 +151,6 @@ class CheckRunnerTests(unittest.TestCase):
                 "duplicate-notes",
                 "near-duplicate-slugs",
                 "stub-notes",
-                "index-stale",
                 "frontmatter-schema",
                 "dangling-refs",
             ],

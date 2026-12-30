@@ -9,9 +9,10 @@ This module is the machine-readable half of abi/HYGIENE.md § Frontmatter schema
 
 from __future__ import annotations
 
-from typing import Any, Iterable
+import re
+from collections.abc import Iterable
+from typing import Any
 
-from .index import parse_frontmatter_and_content
 
 # Relation keys: list or scalar string. Resolved as memory ids unless the
 # value uses an external prefix (survey:, record:, external:, entity:, urn:,
@@ -50,6 +51,65 @@ CARD_KEYS = frozenset(
 # Human pins that must survive a later rewrite (Karpathy gist / L1.5).
 PIN_KEYS = frozenset({"provenance", "checked_at", "pin_kind"})
 SCHEMA_KEYS = RELATION_KEYS | CARD_KEYS | PIN_KEYS
+
+
+def parse_frontmatter_and_content(text: str) -> tuple[dict[str, Any], str, str, list[str]]:
+    """Parse YAML frontmatter, title, headings, and clean body text."""
+    frontmatter: dict[str, Any] = {}
+    content = text
+    title = ""
+    headings: list[str] = []
+
+    if text.startswith("---"):
+        parts = text.split("---", 2)
+        if len(parts) >= 3:
+            fm_text = parts[1]
+            content = parts[2]
+            # Simple line-based YAML parser for zero-dep guarantee
+            cur_key: str | None = None
+            for line in fm_text.splitlines():
+                line_str = line.strip()
+                if not line_str or line_str.startswith("#"):
+                    continue
+                if line_str.startswith("- ") and cur_key:
+                    val = line_str[2:].strip().strip("\"'")
+                    if not isinstance(frontmatter.get(cur_key), list):
+                        frontmatter[cur_key] = []
+                    frontmatter[cur_key].append(val)
+                elif ":" in line_str:
+                    k, v = line_str.split(":", 1)
+                    k = k.strip()
+                    v = v.strip().strip("\"'")
+                    cur_key = k
+                    if v:
+                        frontmatter[k] = v
+                    else:
+                        frontmatter[k] = []
+
+    # Extract wikilinks from content into refs
+    wikilinks = re.findall(r"\[\[([^\]\|#]+)(?:[\|#][^\]]*)?\]\]", content)
+    if wikilinks:
+        refs = frontmatter.setdefault("refs", [])
+        if isinstance(refs, list):
+            for wl in wikilinks:
+                wl_clean = wl.strip()
+                if wl_clean and wl_clean not in refs:
+                    refs.append(wl_clean)
+
+    # Title extraction
+    title = str(frontmatter.get("title") or "")
+    for line in content.splitlines():
+        line_str = line.strip()
+        if not title and line_str.startswith("# "):
+            title = line_str[2:].strip()
+        elif line_str.startswith(("## ", "### ")):
+            headings.append(line_str.lstrip("#").strip())
+
+    if not title:
+        title = "Untitled"
+
+    return frontmatter, title, content.strip(), headings
+
 
 EXTERNAL_PREFIXES = (
     "survey:",
@@ -161,8 +221,6 @@ def near_duplicate_stems(paths: Iterable) -> list[tuple[str, str]]:
             for pb, sb in stems[i + 1 :]:
                 if sa == sb:
                     continue
-                if sa.startswith(sb + "-") or sa.startswith(sb + "_") or sb.startswith(
-                    sa + "-"
-                ) or sb.startswith(sa + "_"):
+                if sa.startswith((sb + "-", sb + "_")) or sb.startswith((sa + "-", sa + "_")):
                     pairs.append((str(pa), str(pb)))
     return pairs

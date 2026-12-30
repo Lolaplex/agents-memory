@@ -1,10 +1,9 @@
 """Local markdown memory & cross-agent context engine (MCP + on-disk vault)."""
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
-__all__ = ["ROOT", "__version__", "PACKAGE_DIR"]
+__all__ = ["PACKAGE_DIR", "ROOT", "__version__"]
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 

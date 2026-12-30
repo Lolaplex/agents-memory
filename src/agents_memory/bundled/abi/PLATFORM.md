@@ -17,7 +17,7 @@ Binding order: **symlink → hardlink → copy**. Copy is last resort and can dr
 
 ## Paths (not Windows-only)
 
-- Live store: `~/.agents/memory` via `Path.home()` — works everywhere.
+- Live store: `<ws>/memory` via `Path.home()` — works everywhere.
 - Zed config: `%APPDATA%/Zed` on Windows, `$XDG_CONFIG_HOME/zed` or `~/.config/zed` elsewhere.
 - VS Code Copilot chats: `%APPDATA%/Code/...` on Windows, `~/.config/Code/...` on Linux.
 - Antigravity brains (under `~/.gemini/`, not `%APPDATA%/Antigravity`): `antigravity/brain/`, `antigravity-ide/brain/`, and/or `antigravity-cli/brain/` — list every root that exists on that machine.
@@ -41,3 +41,5 @@ The Python reference ships `python -m agents_memory ingest` with machine-specifi
 | `concepts/` `entities/` `workflows/` | One home per idea; edit or append deliberately |
 
 `add_memory` appends. For revise-in-place kinds, edit the markdown file when updating facts — do not only stack bullets.
+
+The freeze policy signal is the **path**, not frontmatter: files under `notes/rejected/` are immutable after creation. `status: rejected` is descriptive schema-valid metadata only; it does not freeze files outside `notes/rejected/` and cannot be removed or ignored to unfreeze a file inside it. Public mutation APIs must pass through the verified persistence choke point rather than writing memory markdown directly.

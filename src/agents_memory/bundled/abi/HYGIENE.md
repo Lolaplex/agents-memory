@@ -19,8 +19,8 @@ Every piece of information lives in exactly one lifetime. Promote deliberately; 
 
 Chat bodies, transcripts, brain folders, and export archives remain in their product directories.
 Ingest catalog creates **pointers** (`chats-index.md`). Ingest extract creates **filtered bullets** in staging.
-Neither phase copies bodies into `~/.agents/memory`.
-The derived execution log — tools, messages, live MCP and ingested vendor chats — is **agents-traces** (`~/.agents/traces`). Memory `session_snap` / `session_grep` / `session_tail` read that store. They do not open product jsonl.
+Neither phase copies bodies into `<ws>/memory`.
+The derived execution log — tools, messages, live MCP and ingested vendor chats — is **agents-traces** (`<ws>/traces`). Memory `session_snap` / `session_grep` / `session_tail` read that store. They do not open product jsonl.
 
 Wholesale import — symlink-all-histories, dump-entire-exports — floods search with one-shots and duplicates product stores. We do not want to remember everything ever said.
 
@@ -44,14 +44,14 @@ Who may write what. Violations are bugs, not edge cases.
 |---------|--------|------------|
 | Evidence (product folders) | Product only | agents-memory never writes to chat/brain/export archives |
 | `chats-index.md`, `entities/chat-source-*.md` | Ingest catalog | Pointers and titles. Rebuild from `ingest.json` at any time |
-| `~/.agents/traces` | agents-traces ingest + live interceptor | Conversation/tool log. Memory reads it; memory never writes it |
+| `<ws>/traces` | agents-traces ingest + live interceptor | Conversation/tool log. Memory reads it; memory never writes it |
 | `staging/` | Ingest extract, `add_memory(project=)`, manual | Append bullets. Distill gate before typed memory |
 | Typed memory (`concepts/`, `decisions/`, `notes/`, …) | `promote_bullet`, `distill_batch`, `add_memory(kind=, name=)`, direct file edit | Explicit kind + name required. No auto-promotion from staging |
 | `~/.agents/AGENTS.md`, host rules, per-repo `.agents/` inject | `sync` (generated) | Short identity + project map. Not transcripts, not extracted bullets |
 
 ### No LLM on write
 
-`add_memory`, `promote_bullet`, and `distill_batch` file text as given. They do not summarize, rephrase, merge, or "clean up" the input. The agent or human provides the final wording; the tool provides the path.
+`add_memory`, `promote_bullet`, and `distill_batch` file text as given. They do not summarize, rephrase, merge, or "clean up" the input. The agent or human provides the final wording; the tool provides the path. A deterministic secret redaction runs before the write (below). It does not rephrase the rest of the text.
 
 Auto-distill (`auto_distill`) may **discard** obvious noise and **categorize** standard facts, but it does not rewrite bullet text or invent facts not present in staging.
 
@@ -79,29 +79,45 @@ Extract pulls **user-durable lines** from evidence and drops everything else. Sh
 
 Per-source `extract_max_bullets` caps volume per run. The cap exists because uncapped extract from a large archive will overwhelm any distill session.
 
+## Write-time secret redaction
+
+Tokens, API keys, passwords, and PEM key material are replaced with `[redacted]` before a memory write. The write is not rejected. A fact that happens to contain a secret is still stored; the secret bytes are not. Markdown around the secret stays. The same function runs for the Python library, the CLI, and the MCP tools (`add_memory`, `write_memory_file`, staging, hard rules, chronicle, baton, project role/stack/status). Ingest `scrub` uses it, then keeps the email and phone filter. Sync and injection are not a second pass; they copy what is already in the store.
+
+Built-in coverage, case-sensitive on vendor prefixes:
+
+| Shape | Examples |
+| --- | --- |
+| Vendor tokens | OpenAI/Anthropic `sk-`, GitHub `ghp_` / `github_pat_`, Slack, Google `AIza`, AWS `AKIA`/`ASIA`, JWT `eyJ`, Stripe, npm, Hugging Face, SendGrid, PyPI, GitLab, Resend, Netlify, Groq |
+| Headers | `Authorization` and `Proxy-Authorization` credentials, plus a bare `Bearer` / `Basic` credential |
+| Assignments | `password`, `api_key`, `secret`, `token`, `client_secret`, and the other secret key names, in `key=value`, JSON, or `key: value` |
+| URLs | `scheme://user:password@host` |
+| PEM | `-----BEGIN …-----` armor that contains a base64 body |
+
+Left in place on purpose, so ordinary notes survive: `token: preferences`, `password=changeme`, `password: required`, `${API_KEY}`, version numbers, a PEM skeleton with no base64, `sk-implementation`, and `ghp_` followed by a space. Unquoted `token:` values need a digit, mixed case, or a symbol. Other secret keys in `key=value` or quotes are replaced when the value is at least 6 characters and is not a placeholder. A short all-letter `password: supersecret` is replaced; `password: policy` is not.
+
+Extra patterns are Python regular expressions. Put them in `<memory>/redact.json`:
+
+```json
+{ "version": 1, "extra_patterns": ["corp_[A-Za-z0-9]{16,}"] }
+```
+
+or in `AGENTS_MEMORY_REDACT_PATTERNS`, which accepts only a JSON array of strings (the same shape as `AGENTS_TRACE_REDACT_EXTRA`). A line list or a `;;`-separated string is not applied. It is ignored, and one stderr notice is printed. `AGENTS_MEMORY_REDACT_CONFIG` selects another file. A pattern that does not compile, matches the empty string, is shorter than 4 characters, is longer than 200 characters, matches ordinary prose, or has nested or ambiguous quantifiers (`(a+)+`, `(a|aa)+`) is skipped and reported once on stderr. The pattern text is not printed. Extra patterns scan the whole write in chunks of 8192 characters. Each chunk overlaps the next by 200 characters so a match start near the edge is still inside a window. That overlap is the longest allowed pattern, not a cap on match length. A match that reaches the end of a chunk is matched again at that start on the full text, and the whole span is replaced once. If that re-match times out, the span still runs at least through the end of the chunk, so a known start is not left raw. If the optional `regex` module is installed, each chunk and that re-match also have a short match timeout. `sync` does not create `redact.json`.
+
+When a write receipt is returned, `secrets_redacted` is the count. It is not a field in the receipt JSON. MCP and CLI append `(N secrets replaced with [redacted])` to the success line only when the count is non-zero.
+
 ## Index-as-cache law
 
-Any index, embedding store, or search acceleration structure is a **disposable cache** derived from the markdown files on disk.
+Any index or search acceleration structure is a **disposable cache** derived from the markdown files on disk.
 
 | Rule | Consequence |
 |------|-------------|
 | Markdown is source of truth | Delete the index; rebuild from files; same results |
 | Index never auto-writes memory | A search hit does not become a fact. `suggest_links` proposes; human accepts via explicit `add_memory` with refs |
-| Embedding vectors are optional | FTS is the baseline. Embeddings improve ranking but are not required for correctness |
-| Index location: `~/.agents/memory/.index/` | Gitignored. Not shipped, not synced, not versioned |
+| No embedding model | The calling model passes other wordings (`terms`) instead |
+| Index location: `<ws>/memory/.index/` | Gitignored. Not shipped, not synced, not versioned |
 | Rebuild command: `rebuild_index` | Deterministic from current markdown tree. No incremental-only state that can't be reconstructed |
 
 An index that cannot be deleted and rebuilt is a second store. That is a regression.
-
-### Embedding cache config disclosure convention
-
-When an embedding vector cache (`embeddings.sqlite`) is generated, it must record a configuration header containing:
-- `model_id`: Canonical identifier of the embedding model
-- `dimension`: Vector dimensionality (e.g. 768, 1536)
-- `instruct_prefix`: Query/document prefix string used (e.g. `"passage: "` or `"query: "`)
-- `created_at`: Unix timestamp of the index run
-
-Embedding caches missing configuration metadata or generated with mismatched instruct prefixes must be invalidated and rebuilt.
 
 ## Relation frontmatter
 
@@ -142,7 +158,11 @@ Lifecycle notes also use `proposed` \| `implemented` \| `rejected` \| `accepted`
 `planned` is reserved for ingest placeholders (slug reservation).
 
 Machine copy: `agents_memory.frontmatter.SCHEMA_KEYS`. Do not add keys in prose
-without adding them there.
+without adding them there. Implementation-created fenced files carry
+`provenance: agent`; ingest-created entity cards carry `provenance: import`.
+Edits that omit existing `provenance`, `pin_kind`, or `checked_at` scalars
+preserve them, while explicit new values remain authoritative. Human files are
+never rewritten merely to inject provenance.
 
 | Key | Semantics |
 |-----|-----------|
@@ -158,10 +178,10 @@ without adding them there.
 | `on_trail` | Sequential progression step |
 
 Named check ids for the harness: `staging-leftovers`, `duplicate-notes`,
-`near-duplicate-slugs`, `stub-notes`, `index-stale`, `frontmatter-schema`,
+`near-duplicate-slugs`, `stub-notes`, `frontmatter-schema`,
 `dangling-refs`.
 
-Explicit typed edges take precedence over similarity ranking. The index may surface related files, but the frontmatter is the ground truth.
+Explicit typed edges take precedence over similarity ranking. The search may surface related files, but the frontmatter is the ground truth.
 
 ### Survey pointer convention
 
@@ -190,9 +210,9 @@ Chronicle and ritual kinds extend the memory layout for temporal operations. See
 
 | Kind | Path | Mutability | Purpose |
 |------|------|------------|---------|
-| `chronicle` | `~/.agents/memory/events/chronicle/<slug>.md` | Append-only beats | Ordered record of what happened (not inbox, not decision) |
+| `chronicle` | `<ws>/memory/events/chronicle/<slug>.md` | Append-only beats | Ordered record of what happened (not inbox, not decision) |
 | `ritual` | `<repo>/.agents/memory/rituals/baton.md` | Mutable by ritual MCP only | Session handoff marker — who was here, what was in progress, what to do next |
-| `event` | `~/.agents/memory/events/<name>.md` | Append-only | Generic append-only event log (optional; chronicle is the primary temporal kind) |
+| `event` | `<ws>/memory/events/<name>.md` | Append-only | Generic append-only event log (optional; chronicle is the primary temporal kind) |
 
 Chronicle beats are **observations**, not decisions. A beat records that something happened; it does not prescribe what to do about it. Beats carry optional `refs:` linking to memory files or external ids involved.
 
@@ -209,4 +229,4 @@ Before adding a feature to agents-memory, check:
 - [ ] Does it merge external stores or databases? → **No.** Explicit references, not merged tables.
 - [ ] Does it rewrite user text on write? → **No.** File as given; path is the tool's job.
 - [ ] Does it make always-on injection longer than identity + project map? → **No.** Details are retrieved, not injected.
-- [ ] Does it require an embedding database for correctness? → **No.** Embeddings are optional ranking boost.
+- [ ] Does it require an embedding database for correctness? → **No.**

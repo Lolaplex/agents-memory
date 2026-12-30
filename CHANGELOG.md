@@ -7,6 +7,102 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- One index, one search. The second index (`fts.sqlite`, `index.py`), the memory tree (`zoom`), the local viewer (`serve`, `web`), `related`, `rebuild-index` and the retrieval bench are gone. An old index is deleted at the next search.
+- Nine MCP tools that nobody called: `auto_distill`, `get_staging_inbox`, `distill_batch`, `inventory_projects`, `ignore_project`, `get_related`, `detect_import_sources`, `memory_zoom`, `omnisearch`. The commands `distill`, `inventory` and `ingest detect` do their work.
+
+### Added
+- `distill --json` prints the whole staging inbox, `distill --batch` files or drops bullets from a JSON list.
+- `AGENTS_SEARCH_WORKSPACES=all` extends memory, chat, and document search to the other non-shared workspaces of the host with `ws:<workspace>/` hit ids; `omnisearch(..., everywhere=True)` exposes the same fan-out to the owning app.
+
+### Fixed
+- The exact lane finds whole words only. "hi" was found in "this" and "history".
+
+### Added
+- One search over memory files, past chats and documents (`agents_memory.find`), behind `search_memory`, `omnisearch` and the CLI. The caller passes `terms`, other wordings also in another language (CLI: `--term`). See decision 003 for the measurements. `omnisearch(workspace=…)` searches another workspace than the ambient one.
+- Added ABI conformance fixture `010-search-delete-roundtrip.json` covering add, search, delete, and post-delete absence roundtrip.
+
+### Changed
+- The MCP tool `search_memory` searches all registered projects unless one is named. In a shared workspace it searches none of them unless one is named.
+
+### Removed
+- The merge tree, TF-IDF and embedding lanes with `AGENTS_MEMORY_MTREE` and `AGENTS_MEMORY_EMBED_*`, the unused `agents_memory.unified_index`, and `scripts/vector_probe.py`.
+
+## [1.5.0] - 2026-12-28
+
+### Added
+- Merge-tree coverage retrieval lane (`agents-brain#4`): `agents_memory.mtree` builds a plane-local eager merge tree over fact lines — coverage-boundary seeding descends the smallest subtrees whose manifest covers every query term to verbatim leaves. On a 30,240-note corpus it lifts `search_memory` recall from 0.20 to 0.997 hit-rate (0.971 adjusted MRR) at parity with the standalone benchmark arm. `AGENTS_MEMORY_MTREE=0` disables.
+
+### Changed
+- Retrieval refactored into named modules: `agents_memory.retrieval` (explicit waterfall — exact scan → merge-tree coverage → FTS5/TF-IDF/dense RRF fill — over a shared `SearchContext`), `agents_memory.placement` (memory placement as a named resolver table), and `agents_memory.paths` (the `file_id`/`resolve_memory_path` security boundary). `search_memory` is now ~10 lines of orchestration; ~250 lines of dead code removed.
+- Ruff modernization across the package: PEP 585/604 annotations, import hygiene, and a `B006` mutable-default fix in `detect_import_sources` (no behavior change).
+- `merge_agent_mcp` now delegates MCP registration to `agents_workspace.apps.set_connected`; the package's own JSONC/Zed merging copy is deleted and Zed tool permissions are no longer touched.
+
+### Fixed
+- Per-query corpus traversal (`agents-brain#6`): every `search_memory` re-walked and re-statted the whole store three times (~25s on 30k files). `agents_memory.sources` now serves one generation-keyed `CorpusSnapshot` from a single `os.scandir` walk shared by the index staleness check, merge-tree staleness check, scoped file lists, and the sig-validated line cache — warm queries answer in ~1.5–2.5s.
+- MCP server boot blocked `initialize` behind an unconditional full-corpus `rebuild_index` (>120s handshake timeout on large stores). Boot now runs `ensure_fresh_index`, answering `initialize` in ~5s.
+
+### Added
+- Unified cross-plane omnisearch (`agents-memory#371`): `agents_memory.omnisearch` searches memory exact/FTS/hybrid retrieval, hierarchical tree domain/file/section nodes, local workspace JSONL traces, and workspace markdown docs, then fuses the plane lanes with reciprocal rank fusion (`k=60`) into uniform `plane`/`id`/`title`/`snippet`/`score`/`ref` hits. CLI `omnisearch QUERY [--planes memory,tree,traces,docs] [--limit N] [--project SLUG] [--json]` and read-only MCP `omnisearch` expose the same backend; missing optional trace/docs directories are skipped cleanly.
+- Universal import-source discovery (`agents-memory#360`): `agents_memory.import_detect` probes Cursor, Claude Code, Antigravity, VS Code/Copilot, Codex, and ChatGPT exports across Windows, macOS, and Linux data layouts using directory metadata only. CLI `ingest detect [--json]` and MCP `detect_import_sources` report availability, probe path, artifact counts, total bytes, estimated chats, and sample files without opening transcript content or writing caches/state.
+- Hierarchical zoomable memory tree (`agents-memory#359`): `agents_memory.tree` builds deterministic root → domain → file → section/bullet projections with frontmatter titles, one-line summaries, line counts, and exact `<file_id>:<line>` refs. CLI `zoom` and MCP `memory_zoom` expose read-only depth-limited zoom with substring/token filtering and loud unknown-node/path-traversal failures.
+- Cross-process advisory write locking for memory read-modify-write paths (`agents-memory#8`): Windows `msvcrt` / POSIX `fcntl` lockfiles live in the owning plane's disposable `.index/`, serialize threads and processes, and prevent lost bullets/corrupted staging files without any mandatory dependency.
+- Rejected-value write gate (`agents-memory#7`): normalized rejected-note bullets refuse exact case/whitespace/punctuation-equivalent re-adds with the rejecting file and line in the error. `add_memory(..., force=True)`, CLI `--force`, and MCP `force` are the explicit reconsideration escape; promotion/distill and ingest staging writes surface the refusal instead of silently re-adding rejected facts.
+- Plane-pure multi-source retrieval behind `search_memory` (`agents-memory#15`): automatic workspace trace and docs adapters plus registered-project repo-docs adapters fuse with memory through a second cross-store RRF level. Hits carry stable source ids plus `source`, `store`, `plane`, `project`, and provenance metadata; workspace traces support date pruning, frame/message scanning, bounded budgets, content-blob resolution, truncation markers, read references, and origin/transport/sync/event provenance.
+- Optional local dense embedding lane (`klanker#342`): `AGENTS_MEMORY_EMBED_PROVIDER=local-http|fastembed` enables batch embeddings through a local OpenAI-compatible endpoint or fastembed, cached as unit-normalized float32 vectors in plane-local disposable `.index/embeddings.sqlite` with mtime/size/content-SHA/model validation. Dense similarity fuses with FTS5 and TF-IDF by canonical file-level RRF; numpy accelerates cosine scans when installed with a stdlib fallback.
+- Machine-runnable ABI conformance fixtures in `abi/conformance/` plus `python -m agents_memory abi-check` and pytest coverage (`agents-memory#9`). Cases cover dump-file bans, staging lifecycle, revise-in-place append refusal, rejected freeze/value gate, closed frontmatter schema, project scoping, stable hit shape, and MCP tool names.
+- Agent-created fenced memory files now emit `provenance: agent`; ingest entity cards emit `provenance: import`. Existing human provenance, `pin_kind`, and `checked_at` are preserved without rewriting human files merely to inject metadata.
+- Hybrid FTS5 + stdlib word/char-ngram TF-IDF retrieval lane with canonical file-level RRF (`k=60`) inside `index.search_hybrid` (`klanker#341`): lifts morphology/compound and cross-lingual recall while remaining 100% pure stdlib, strictly plane-local, and automatically invalidated on any file change. `_fts_file_hit` now maps char-ngram-matched documents cleanly to their best matching line instead of dropping hits without exact whole-word overlap.
+- `--help-json` emits `cordis_expose: true` so agents-harness auto-mounts this package's commands as Cordis tools when no checked-in manifest exists (#32/#34).
+- Plane-complete build-on-demand FTS indexing: split hosts keep separate plane-local user/project and workspace indexes, merged only at query time; missing or stale derived indexes rebuild with one stderr build line.
+- MCP `search_memory` accepts `limit` (default 20), and FTS-backed hits carry snippet, rank, and stored mtime metadata.
+- `get_project_memories` accepts an approximate token budget (default 6000), omits oversize file sections whole, and reports the elided sections.
+- `scripts/retrieval_bench.py` provides a deterministic few-hundred-entry recall bench comparing the legacy cold-index exact scan with the live retrieval pipeline.
+- `scripts/vector_probe.py` quantitative retrieval and vector-lane probe (#315): Recall@k/MRR@k and latency across five realistic memory-search query classes (exact, split, morphology, paraphrase, cross-lingual) over a deterministic corpus, comparing the pre-Wave-1 exact baseline, live FTS5, FTS5+stdlib-TF-IDF fused via file-level RRF, and an optional dense-vector lane through a local OpenAI-compatible embedding endpoint (honestly `unmeasured` when no local runtime is configured — never fabricated), plus a plane-local `embeddings.sqlite` float32 footprint and brute-force cosine scan benchmark. Design write-up in `docs/research/vector-lane-design.md`.
+- Configured non-memory stores are split by owning plane (`stores.json` in user versus workspace memory) and fuse only when legally visible: user scope uses the active user plane, workspace scope uses workspace memory/traces/docs, project scope uses that project's memory/repo docs, and shared-room turns never activate non-active or ambient user planes.
+
+### Security
+- Non-loopback dense embedding endpoints are refused unless `AGENTS_MEMORY_EMBED_ALLOW_REMOTE=1` explicitly acknowledges remote export of memory text. The provider default remains `off`, vector caches stay plane-local/gitignored, and `semantic=True` with no configured provider fails loudly instead of being silently ignored.
+- Configured retrieval stores can no longer re-export another user's private plane: workspace-visible store paths inside `<host>/users/` are refused outright, and user-private configured stores may reference only the active actor's user plane. Automatic workspace trace/docs adapters never activate roots inside any user plane, even when domain overrides point there.
+- Project registrations rooted inside a non-active user plane are not memory-accessible: registration, direct reads/writes, exact scans, FTS indexing/upserts, project memory aggregation, and repo-doc adapters refuse or skip them instead of treating registration as a cross-user re-export side channel.
+- Shared workspaces honor only an explicitly resolved, locally initialized actor plane from `AGENTS_USER` / `AGENTS_USER_DIR`: mismatched, missing, or uninitialized planes fail closed, ambient shared and container turns resolve no user plane, and memory/rules access is confined to the active actor plane rather than every `<host>/users/<uid>` tree.
+- Plane-local FTS indexing follows the declared actor plane in shared workspaces. The active actor and workspace corpora build separate indexes, inactive user planes are never scanned, and private user bytes are never copied into the workspace index.
+- Recursive memory, staging, ingest, catalog, and indexing scans prune symlinks, Windows junctions, and other reparse points instead of following them to out-of-tree files.
+- Memory writes replace secrets with `[redacted]` before disk and keep the surrounding text. Covered: common vendor token shapes, `Authorization` / `Proxy-Authorization` credentials, `key=value` secrets, URL userinfo, and PEM blocks that contain key material. Fixed-prefix tokens such as `ghp_` do not require a digit. Extra Python regexes come from `<memory>/redact.json` (`extra_patterns`) or `AGENTS_MEMORY_REDACT_PATTERNS`. Patterns with nested or ambiguous quantifiers are rejected. Extra patterns run on the whole write, in chunks of 8192 characters that overlap by 200 characters so a match start near the edge is still seen. That overlap is not a match-length cap. A match that reaches the end of a chunk is matched again at that start on the full text, and the whole span is replaced once. If a chunk scan or re-match times out, redaction fails closed through EOF so secrets in later windows cannot leak. When the `regex` module is installed, each chunk and that re-match also have a short match timeout. The same pass runs for the library, CLI, and MCP write tools. Redaction is used instead of rejecting the write so a fact that accidentally includes a secret is still stored. `secrets_redacted` is on the receipt object only; the receipt JSON schema is unchanged. Sync is unchanged.
+- Aligned `sk-` token redaction with the canonical cross-repo pattern, including `sk-proj-`, `sk-or-v<N>-`, `sk-live-`, and Anthropic key shapes while preserving documentation stems such as `sk-implementation`.
+- Files under `notes/rejected/` are frozen after creation: appends, overwrites, line edits, and deletion now raise `ValueError` instead of mutating a rejected note. Creating a new rejected note remains allowed.
+- `AGENTS_MEMORY_REDACT_PATTERNS` accepts only a JSON array of strings (the same shape as `AGENTS_TRACE_REDACT_EXTRA`). A line list, or a string split on `;;`, is no longer applied. That value is ignored, and one stderr notice is printed. The notice does not include the pattern text.
+
+### Changed
+- Memory secret redaction now delegates built-in credential detection and bounded extra-pattern scanning to the canonical `agents_workspace.redact` engine (`agents-memory#17`). The memory adapter keeps ownership of `<memory>/redact.json` / `AGENTS_MEMORY_REDACT_PATTERNS` provenance, config caching, ordinary-prose canary rejection, pattern-safety stderr notices, fail-closed timeout behavior, redaction counts, and success-line annotations.
+- The mutability contract is now explicit in the ABI and store internals: `notes/rejected/` is the sole freeze-policy signal, while `status: rejected` frontmatter is descriptive linted metadata rather than a bypassable policy side-channel. Public memory mutation paths are documented to funnel through the verified persistence choke point.
+- `scripts/vector_probe.py` now measures the live `agents_memory.embeddings` provider, cache, and Lane-C RRF path against a local HTTP embedding server instead of relying on a probe-side vector reimplementation.
+- Search batch file-id resolution now resolves plane and project roots once per query instead of once per markdown file.
+- Dropped the deprecated `store.AGENTS_HOME` import-time alias (`ws.dir` stays reachable via `store.HOME`); tombstones resolve through `memory_store().home`.
+
+### Changed
+- `.mailmap` maps legacy `Klix`/`Felix Kempf` author names to `Klix927` (no history rewrite; display only).
+
+### Changed
+- README + abi/LAYOUT.md describe the workspace store `<ws>/memory` and `<ws>/rules`; no `~/.agents` paths outside migration notes.
+
+### Changed
+- Hard rules merged into `<ws>/rules/HARD.md` next to the always-on `*.mdc` files; `memory/` is knowledge only. Legacy `<user store>/rules/HARD.md` is still read for one release (DeprecationWarning). `<repo>/.agents` project store stays.
+- Skills and host infra paths resolve via the workspace contract: `skills_dir()` returns `ws.skills` only (no host-wide skills, no `~/.agents/skills`); `mirror_skills_to_zed` copies editor skills into the workspace skills dir; `host_paths.json` lives at `<host>/host_paths.json`; canonical `AGENTS.md`/`CLAUDE.md` inject targets anchor at `<host>/` while editor targets stay in user home. Update-check cache lives at `<host>/cache/updates/`.
+- Memory paths (`USER_MEMORY`, `AGENTS_HOME`, `AGENTS_RULES`, `INDEX_DIR`, `FTS_DB`, and the other store path globals) are no longer frozen at import time. `store`, `index`, `viewer`, and the ingest modules now resolve the workspace per call through `agents_workspace.Workspace.from_env()`, so two workspaces in one process write separate memory trees and separate `.index` databases. The module-level names remain as compatibility attributes (per-workspace values via module `__getattr__`); setting or patching them still overrides the dynamic value.
+
+### Added
+- `add_memory` and `write_memory_file` (Python, MCP, and CLI) return a verified write receipt after reading the persisted file back: stable id and path, SHA-256 of the raw bytes, byte count, and a UTC timestamp. The Python value is still the memory id string. MCP and CLI keep the `Saved to` / `Saved and synced` / `Wrote` line and add the receipt JSON.
+
+### Fixed
+- Tests run in a throwaway home. A local test run used to rewrite the MCP configs, rules and skills of every agent installed on the machine.
+- Without agents-workspace installed, memory is read from and written to the owner's folder (`users/<uid>/`) instead of starting a second, blank profile in `<host>/memory`.
+- Planeless shared-workspace turns now label, scan, and index `<ws>/memory` as workspace memory instead of relabeling it as private user memory; ambient shared turns still build no user-plane index or cache.
+- Cold or stale FTS indexes no longer reduce `search_memory` to exact one-line substring matching: the ranked lane is rebuilt on demand, exact-only fallback after an index failure is reported on stderr instead of silent, and ranked rows are plane-gated before resolution.
+- FTS tie ranks use stored file mtime as a recency tie-break, and computed FTS snippets are propagated instead of discarded.
+- A corrupt `~/.agents/memory/active_skills.json` is no longer overwritten with an empty config. `load_active_skills_config()` leaves the file untouched, returns the in-memory default, and prints one stderr warning with the path and parse error. `skills enable` and `skills disable` refuse to update a corrupt file until it is fixed or deleted.
+- A memory add, overwrite, append, line delete, or staging removal that does not leave the full text on disk raises `MemoryWriteVerificationError`. MCP and CLI report that as an error and do not print a success line.
+
 ## [1.3.0] - 2026-10-21
 
 ### Changed
@@ -143,7 +239,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Initial release of local markdown memory and FastMCP server.
 
-[Unreleased]: https://github.com/Lolaplex/agents-memory/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/Lolaplex/agents-memory/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/Lolaplex/agents-memory/compare/v1.3.0...v1.5.0
+[1.3.0]: https://github.com/Lolaplex/agents-memory/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Lolaplex/agents-memory/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/Lolaplex/agents-memory/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/Lolaplex/agents-memory/compare/v1.0.2...v1.1.0

@@ -23,11 +23,18 @@ def _tool_functions(module) -> set[str]:
 class TestToolParity(unittest.TestCase):
     def test_mcp_server_entrypoint_callable(self):
         self.assertTrue(callable(mcp_server.main))
-        self.assertGreater(len(_tool_functions(mcp_server)), 10)
+        self.assertGreaterEqual(len(_tool_functions(mcp_server)), 10)
 
     def test_mcp_entry_always_local(self):
         entry = mcp_entry()
         self.assertEqual(entry["args"], ["-m", "agents_memory.mcp_server"])
+
+    def test_scope_guidance_teaches_user_vs_workspace(self):
+        for fn in (mcp_server.add_memory, mcp_server.search_memory):
+            doc = (fn.__doc__ or "").lower()
+            self.assertIn('scope: "workspace" is project/room memory', doc)
+            self.assertIn('"user" is personal durable', doc)
+        self.assertIn("default inside agent turns", (mcp_server.add_memory.__doc__ or "").lower())
 
 
 if __name__ == "__main__":

@@ -294,7 +294,11 @@ def _planes(ms: Any) -> list[tuple[Path, str]]:
     return planes
 
 
-def _indexes(scope: str, token: str) -> list[tuple[Path | None, list[_File]]]:
+def _indexes(
+    scope: str,
+    token: str,
+    source_roots: tuple[Path, Path] | None = None,
+) -> list[tuple[Path | None, list[_File]]]:
     """The index of every plane this search may open, with the files it mirrors."""
     from .stores.registry import automatic_stores
 
@@ -306,11 +310,18 @@ def _indexes(scope: str, token: str) -> list[tuple[Path | None, list[_File]]]:
             continue
         files = _memory_files(plane)
         if plane == planes[-1][1]:
-            for source in automatic_stores(ms):
-                if source.kind == "traces":
-                    files += [f for f in _folder(source.root, "traces", (".jsonl",)) if re.match(r"traces/\d{4}-\d\d-\d\d\.jsonl$", f.id)]
-                elif source.kind == "docs":
-                    files += _folder(source.root, "docs", (".md", ".txt", ".pdf", ".docx", ".xlsx", ".pptx"))
+            if source_roots is not None:
+                traces, docs = source_roots
+                if traces.is_dir():
+                    files += [f for f in _folder(traces, "traces", (".jsonl",)) if re.match(r"traces/\d{4}-\d\d-\d\d\.jsonl$", f.id)]
+                if docs.is_dir():
+                    files += _folder(docs, "docs", (".md", ".txt", ".pdf", ".docx", ".xlsx", ".pptx"))
+            else:
+                for source in automatic_stores(ms):
+                    if source.kind == "traces":
+                        files += [f for f in _folder(source.root, "traces", (".jsonl",)) if re.match(r"traces/\d{4}-\d\d-\d\d\.jsonl$", f.id)]
+                    elif source.kind == "docs":
+                        files += _folder(source.root, "docs", (".md", ".txt", ".pdf", ".docx", ".xlsx", ".pptx"))
         out.append((path, files))
     if store._planeless_shared_workspace(ms):
         # Registered projects must not end up in the files of a shared room.
@@ -318,6 +329,80 @@ def _indexes(scope: str, token: str) -> list[tuple[Path | None, list[_File]]]:
         if projects:
             out.append((None, projects))
     return out
+
+
+def _same_dir(first: Path, second: Path) -> bool:
+    try:
+        return first.resolve() == second.resolve()
+    except OSError:
+        return first.absolute() == second.absolute()
+
+
+def _everywhere_enabled(ms: Any, scope: str, internal: bool) -> bool:
+    return bool(
+        (internal or os.environ.get("AGENTS_SEARCH_WORKSPACES") == "all")
+        and scope in ("", "workspace", "all")
+        and not ms.is_shared_workspace
+    )
+
+
+def _assert_readable_workspace(ws: Any) -> None:
+    for root in (ws.dir, ws.memory, ws.traces, ws.dir / "docs"):
+        try:
+            if not root.exists():
+                continue
+            probe = os.scandir(root)
+            probe.close()
+        except OSError as exc:
+            raise PermissionError(f"unreadable workspace path {root}: {exc}") from exc
+
+
+def _other_workspace_indexes(ms: Any) -> list[tuple[Path | None, list[_File], str, int]]:
+    """Workspace-plane indexes of the other own, non-shared workspaces."""
+    try:
+        from agents_workspace import Host
+
+        workspaces = Host.from_env().list_workspaces()
+    except Exception as exc:
+        print(f"agents-memory: other workspaces left out of search ({exc})", file=sys.stderr)
+        return []
+    out: list[tuple[Path | None, list[_File], str, int]] = []
+    position = 0
+    for ws in workspaces:
+        position += 1
+        wsid = str(getattr(ws, "id", "") or getattr(ws.dir, "name", ""))
+        try:
+            if _same_dir(ws.dir, ms.ws.dir):
+                continue
+            try:
+                shared = ws.is_shared()
+            except Exception:
+                shared = True
+            if shared:
+                continue
+            _assert_readable_workspace(ws)
+            with store.pinned_store(ws):
+                for path, files in _indexes("workspace", "", (ws.traces, ws.dir / "docs")):
+                    files = [file for file in files if not file.project]
+                    if files:
+                        out.append((path, files, wsid, position))
+        except Exception as exc:
+            print(
+                f"agents-memory: workspace {wsid or '?'} left out of search ({exc})",
+                file=sys.stderr,
+            )
+    return out
+
+
+def _pack_row(row: sqlite3.Row, foreign: str, display: str, order: int) -> dict[str, Any]:
+    packed = {key: row[key] for key in row.keys()}
+    if foreign and packed.get("kind") == "memory" and str(packed.get("file", "")).startswith("user/"):
+        # Unsplit workspaces keep their room memory under the legacy user/ prefix.
+        packed["file"] = "workspace/" + packed["file"][len("user/"):]
+    packed["_ws_foreign"] = foreign
+    packed["_ws_display"] = display
+    packed["_ws_order"] = order
+    return packed
 
 
 def _allowed(file: str, kind: str, project: str, scope: str, token: str) -> bool:
@@ -401,7 +486,23 @@ def _around(text: str, at: int, width: int = 600) -> str:
     return ("…" if left else "") + text[left:left + width].strip() + ("…" if left + width < len(text) else "")
 
 
-def _hit(row: sqlite3.Row, phrase: str, stems: list[str]) -> dict[str, Any]:
+def _decorate_hit(hit: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
+    display = str(row.get("_ws_display") or "")
+    foreign = str(row.get("_ws_foreign") or "")
+    if display:
+        hit["workspace"] = display
+    if foreign:
+        prefix = f"ws:{foreign}/"
+        for key in ("id", "file"):
+            if key in hit:
+                hit[key] = prefix + str(hit[key])
+        ref = str(hit.get("read_ref") or "")
+        if ref and not ref.startswith("trace-content:"):
+            hit["read_ref"] = prefix + ref
+    return hit
+
+
+def _hit(row: dict[str, Any], phrase: str, stems: list[str]) -> dict[str, Any]:
     at = _best_line(row["text"], phrase, stems)
     line = row["text"].split("\n")[at]
     if row["kind"] == "memory":
@@ -425,17 +526,20 @@ def _hit(row: sqlite3.Row, phrase: str, stems: list[str]) -> dict[str, Any]:
             hit.update(id=f"docs:{name}:{hit['line']}", read_ref=f"docs:{name}#L{hit['line']}", header=row["title"], provenance={"source": "workspace-docs"})
     hit["title"] = row["title"]
     hit["snippet"] = _around(row["text"], at)
-    return hit
+    return _decorate_hit(hit, row)
 
 
-def _key(row: sqlite3.Row) -> str:
+def _key(row: dict[str, Any]) -> str:
     """One hit for a memory, wherever its copies lie, and one for a chat."""
     if row["kind"] == "traces":
-        return "chat:" + (json.loads(row["meta"])["session"] or row["file"])
-    if row["project"]:
+        key = "chat:" + (json.loads(row["meta"])["session"] or row["file"])
+    elif row["project"]:
         file = row["file"]
-        return f"project/{row['project']}/" + file.split(f"projects/{row['project']}/", 1)[-1].removeprefix(f"project/{row['project']}/")
-    return canonical_entity_key(row["file"])
+        key = f"project/{row['project']}/" + file.split(f"projects/{row['project']}/", 1)[-1].removeprefix(f"project/{row['project']}/")
+    else:
+        key = canonical_entity_key(row["file"])
+    foreign = str(row.get("_ws_foreign") or "")
+    return f"ws:{foreign}/{key}" if foreign else key
 
 
 def _open(path: Path | None, files: list[_File]) -> sqlite3.Connection:
@@ -470,6 +574,7 @@ def find(
     scope: str = "",
     kinds: Iterable[str] = KINDS,
     limit: int = 20,
+    _everywhere: bool = False,
 ) -> list[dict[str, Any]]:
     """The best places for a question, one per file or chat."""
     scope = (scope or "").strip().lower()
@@ -484,26 +589,77 @@ def find(
         if ms.is_shared_workspace and scope == "user" and ms.user_plane is None:
             raise PermissionError("user memory is disabled in shared workspaces")
         token = store.resolve_search_project(project)
-        lanes: list[list[sqlite3.Row]] = []
-        exact: list[sqlite3.Row] = []
-        for path, files in _indexes(scope, token):
-            conn = _open(path, files)
+        everywhere = _everywhere_enabled(ms, scope, _everywhere)
+        current_id = str(getattr(ms.ws, "id", "") or getattr(ms.ws.dir, "name", ""))
+        current_display = current_id if everywhere else ""
+        indexes: list[tuple[Path | None, list[_File], str, str, int]] = [
+            (path, files, "", current_display, 0) for path, files in _indexes(scope, token)
+        ]
+        if everywhere:
+            indexes += [
+                (path, files, foreign, foreign, order)
+                for path, files, foreign, order in _other_workspace_indexes(ms)
+            ]
+        lanes: list[list[dict[str, Any]]] = []
+        exact: list[dict[str, Any]] = []
+        for path, files, foreign, display, workspace_order in indexes:
             try:
-                visible = lambda row: row["kind"] in kinds and _allowed(row["file"], row["kind"], row["project"], scope, token)  # noqa: E731
-                exact += filter(visible, _exact(conn, phrase))
+                conn = _open(path, files)
+            except Exception as exc:
+                if not foreign:
+                    raise
+                print(
+                    f"agents-memory: workspace {foreign} left out of search ({exc})",
+                    file=sys.stderr,
+                )
+                continue
+            try:
+                def visible(row: sqlite3.Row, foreign: str = foreign) -> bool:
+                    if row["kind"] not in kinds or (foreign and row["project"]):
+                        return False
+                    file = row["file"]
+                    if foreign and row["kind"] == "memory" and file.startswith("user/"):
+                        file = "workspace/" + file[len("user/"):]
+                    return _allowed(file, row["kind"], row["project"], scope, token)
+
+                index_exact = [
+                    _pack_row(row, foreign, display, workspace_order)
+                    for row in filter(visible, _exact(conn, phrase))
+                ]
+                index_lanes = []
                 for question in questions:
-                    lanes += [list(filter(visible, lane)) for lane in _lookup(conn, question)]
+                    index_lanes += [
+                        [_pack_row(row, foreign, display, workspace_order) for row in filter(visible, lane)]
+                        for lane in _lookup(conn, question)
+                    ]
+            except Exception as exc:
+                if not foreign:
+                    raise
+                print(
+                    f"agents-memory: workspace {foreign} left out of search ({exc})",
+                    file=sys.stderr,
+                )
+                continue
             finally:
                 conn.close()
+            exact.extend(index_exact)
+            lanes.extend(index_lanes)
 
     score: dict[str, float] = {}
-    best: dict[str, tuple[tuple[bool, float], sqlite3.Row]] = {}
+    best: dict[str, tuple[tuple[bool, float], dict[str, Any]]] = {}
+    workspace_order_for: dict[str, int] = {}
 
-    def add(row: sqlite3.Row, points: float, counts: bool = True) -> None:
+    def add(row: dict[str, Any], points: float, counts: bool = True) -> None:
         key = _key(row)
         if counts:
             score[key] = score.get(key, 0.0) + points
-        own = (key == row["file"], points)  # the source before its copy
+        workspace_order_for[key] = min(
+            workspace_order_for.get(key, int(row.get("_ws_order") or 0)),
+            int(row.get("_ws_order") or 0),
+        )
+        foreign = str(row.get("_ws_foreign") or "")
+        unprefixed = key[len(f"ws:{foreign}/"):] if foreign else key
+        own = (unprefixed == row["file"], points)  # the source before its copy
         if key not in best or own > best[key][0]:
             best[key] = (own, row)
 
@@ -518,7 +674,7 @@ def find(
             add(row, (0.6 if row["kind"] == "traces" else 1.0) / (_RRF + len(seen)))
             if len(seen) >= _CANDIDATES:
                 break
-    more: list[sqlite3.Row] = []
+    more: list[dict[str, Any]] = []
     counted: set[str] = set()
     for row in exact:
         key = _key(row)
@@ -530,7 +686,7 @@ def find(
         counted.add(key)
 
     stems = list(dict.fromkeys(stem for question in questions for stem in _stems(question, 2)))
-    order = sorted(score, key=lambda key: (-score[key], key))[:limit]
+    order = sorted(score, key=lambda key: (-score[key], workspace_order_for.get(key, 0), key))[:limit]
     hits = []
     for rank, key in enumerate(order, 1):
         hit = _hit(best[key][1], phrase, stems)
@@ -541,7 +697,7 @@ def find(
     return hits
 
 
-def _second_lines(order: list[str], best: dict[str, tuple[tuple[bool, float], sqlite3.Row]], more: list[sqlite3.Row], phrase: str) -> list[dict[str, Any]]:
+def _second_lines(order: list[str], best: dict[str, tuple[tuple[bool, float], dict[str, Any]]], more: list[dict[str, Any]], phrase: str) -> list[dict[str, Any]]:
     """Room left: one more line from files that contain the very words."""
     out, whole = [], _whole(phrase)
     for key in order:
@@ -557,7 +713,7 @@ def _second_lines(order: list[str], best: dict[str, tuple[tuple[bool, float], sq
                         continue
                     hit = store._line_search_hit(row["file"], row["line"] + at, line)
                     hit.update(title=row["title"], snippet=_around(row["text"], at), project=row["project"])
-                    out.append(hit)
+                    out.append(_decorate_hit(hit, row))
                     break
             else:
                 continue

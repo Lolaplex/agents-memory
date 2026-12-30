@@ -2549,9 +2549,57 @@ from .paths import (
 )
 
 
+def _workspace_scoped_parts(file_id_or_path: str) -> tuple[str, str] | None:
+    text = str(file_id_or_path or "").strip()
+    if not text.startswith("ws:"):
+        return None
+    wsid, _, inner = text[3:].partition("/")
+    return wsid, inner
+
+
+def _workspace_scoped_file_part(inner: str) -> str:
+    return re.sub(r":\d+#[0-9a-f]{8}$", "", inner)
+
+
+def _resolve_workspace_scoped_path(file_id_or_path: str) -> Path:
+    """Resolve ``ws:<id>/workspace/...`` inside another own workspace."""
+    parts = _workspace_scoped_parts(file_id_or_path)
+    if parts is None:
+        raise FileNotFoundError(file_id_or_path)
+    wsid, inner = parts
+    if os.environ.get("AGENTS_SEARCH_WORKSPACES") != "all" or not wsid or not inner:
+        raise FileNotFoundError(file_id_or_path)
+    try:
+        from agents_workspace import Host
+
+        matches = [ws for ws in Host.from_env().list_workspaces() if ws.id == wsid]
+    except Exception:
+        matches = []
+    if not matches:
+        raise FileNotFoundError(file_id_or_path)
+    ws = matches[0]
+    try:
+        shared = ws.is_shared()
+    except Exception:
+        shared = True
+    inner = _workspace_scoped_file_part(inner)
+    if shared or not inner.startswith("workspace/"):
+        raise FileNotFoundError(file_id_or_path)
+    with pinned_store(ws):
+        return resolve_memory_path(inner)
+
+
+def _refuse_workspace_scoped_write(file_id_or_path: str) -> None:
+    if _workspace_scoped_parts(file_id_or_path) is not None:
+        raise PermissionError("cannot write to another workspace through a ws: memory id")
+
+
 def read_memory_file(file_id_or_path: str) -> str:
     """Read the raw content of any memory or rule file by id or path."""
-    path = resolve_memory_path(file_id_or_path)
+    if _workspace_scoped_parts(file_id_or_path) is not None:
+        path = _resolve_workspace_scoped_path(file_id_or_path)
+    else:
+        path = resolve_memory_path(file_id_or_path)
     path = _effective_rules_read_path(path)
     if path is None or not path.is_file():
         raise FileNotFoundError(
@@ -2640,6 +2688,7 @@ def write_memory_file(
     """
     from .redact import redact_secrets
 
+    _refuse_workspace_scoped_write(file_id_or_path)
     scope = (scope or "").strip().lower()
     ms = memory_store()
     if scope == "user" and ms.is_shared_workspace and ms.user_plane is None:
@@ -3339,6 +3388,7 @@ def _refuse_projection_winner_delete(path: Path) -> None:
 
 def delete_memory_file(file_id_or_path: str, auto_sync: bool | None = None) -> bool:
     """Delete a memory or rule file and sync injection."""
+    _refuse_workspace_scoped_write(file_id_or_path)
     auto_sync = _auto_sync(auto_sync)
     path = resolve_memory_path(file_id_or_path)
     _refuse_rules_write(path)

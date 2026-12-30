@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `distill --json` prints the whole staging inbox, `distill --batch` files or drops bullets from a JSON list.
+- `AGENTS_SEARCH_WORKSPACES=all` extends memory, chat, and document search to the other non-shared workspaces of the host with `ws:<workspace>/` hit ids; `omnisearch(..., everywhere=True)` exposes the same fan-out to the owning app.
 
 ### Fixed
 - The exact lane finds whole words only. "hi" was found in "this" and "history".

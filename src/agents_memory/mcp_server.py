@@ -91,7 +91,7 @@ def search_memory(
 ) -> str:
     """Find what is known: memory files, decisions of all projects, past chats and
     documents of this workspace. Use it before asking the user something they may
-    have said before.
+    have said before. In the main chat, ids starting with ws: come from other workspaces.
 
     query: the question or the name you look for.
     terms: ALWAYS pass 3 to 5 other wordings the file may use: synonyms, the
